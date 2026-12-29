@@ -1491,6 +1491,8 @@ mod tests {
     fn test_status() -> Status {
         Status {
             exits: Default::default(),
+            exit_reasons: Default::default(),
+            waiting: vec![],
             state: StateFile::default(),
             interfaces: vec![],
             mode: "demo".into(),

@@ -1,5 +1,7 @@
 use crate::{
-    model::{Config, Direct, Exit, Fallback, Gateway, Group, Interface, Kind, Origin, ifname},
+    model::{
+        Config, Direct, Exit, ExitReason, Fallback, Gateway, Group, Interface, Kind, Origin, ifname,
+    },
     tunnel,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -382,25 +384,37 @@ impl Snapshot {
 
 impl Snapshot {
     // A route is a local observation, not a remote reachability guarantee.
-    fn usable(&self, c: &Config, dev: &str, full: bool) -> bool {
+    fn usable(&self, c: &Config, dev: &str, full: bool) -> Result<(), ExitReason> {
         let Some(iface) = self.interfaces.iter().find(|i| i.name == dev && i.up) else {
-            return false;
+            return Err(ExitReason::LinkDown);
         };
         let v4 = c
             .gateways
             .get(dev)
             .map_or(iface.default4, |ip| iface.on_link(*ip).is_some());
-        v4 || iface.default6 || (!full && self.routes.get(dev).is_some_and(|r| !r.is_empty()))
+        if v4 || iface.default6 || (!full && self.routes.get(dev).is_some_and(|r| !r.is_empty())) {
+            Ok(())
+        } else if c.gateways.contains_key(dev) {
+            Err(ExitReason::GatewayOfflink)
+        } else {
+            Err(ExitReason::RouteMissing)
+        }
+    }
+    fn decision(&self, c: &Config, g: &Group) -> (Exit, ExitReason) {
+        let Err(reason) = self.usable(c, &g.interface, g.fallback != Fallback::Block) else {
+            return (Exit::Primary(g.interface.clone()), ExitReason::PrimaryReady);
+        };
+        match &g.fallback {
+            Fallback::Backup(dev) if self.usable(c, dev, true).is_ok() => {
+                (Exit::Backup(dev.clone()), reason)
+            }
+            Fallback::Backup(_) => (Exit::Blocked, ExitReason::BackupUnavailable),
+            Fallback::System => (Exit::System, reason),
+            Fallback::Block => (Exit::Blocked, reason),
+        }
     }
     fn exit(&self, c: &Config, g: &Group) -> Exit {
-        if self.usable(c, &g.interface, g.fallback != Fallback::Block) {
-            return Exit::Primary(g.interface.clone());
-        }
-        match &g.fallback {
-            Fallback::Backup(dev) if self.usable(c, dev, true) => Exit::Backup(dev.clone()),
-            Fallback::System => Exit::System,
-            _ => Exit::Blocked,
-        }
+        self.decision(c, g).0
     }
     /// Attached subnets and private networks behind a router, without tunnel exclusions.
     pub fn networks(&self) -> Vec<Direct> {
@@ -661,6 +675,7 @@ impl std::fmt::Display for Diagnostic {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     xfrm: XfrmPolicies,
+    pub reasons: BTreeMap<String, ExitReason>,
     pub exits: BTreeMap<String, Exit>,
     paths: Vec<(Matcher, String)>,
     routes: BTreeMap<String, Vec<Route>>,
@@ -770,6 +785,7 @@ pub fn plan(
     let mut out = Plan {
         xfrm: Default::default(),
         exits: BTreeMap::new(),
+        reasons: BTreeMap::new(),
         paths: vec![],
         routes: BTreeMap::new(),
         ports: snap
@@ -839,7 +855,8 @@ pub fn plan(
         {
             continue;
         }
-        let exit = snap.exit(config, g);
+        let (exit, reason) = snap.decision(config, g);
+        out.reasons.insert(g.name.clone(), reason);
         if !matches!(exit, Exit::Primary(_)) {
             out.warnings.push(Diagnostic::new(|| {
                 tfmt!(
@@ -1419,6 +1436,7 @@ mod tests {
         let p = Plan {
             xfrm: Default::default(),
             exits: Default::default(),
+            reasons: Default::default(),
             paths: vec![
                 (
                     Matcher::Network("198.51.100.0/24".parse().unwrap()),
@@ -1522,6 +1540,22 @@ mod tests {
             let g = &config.groups[0];
             let backup = Exit::Backup("wg1".into());
             assert_eq!(
+                snap.decision(&config, g).1,
+                if full {
+                    ExitReason::PrimaryReady
+                } else {
+                    ExitReason::RouteMissing
+                }
+            );
+            let mut offlink = config.clone();
+            offlink
+                .gateways
+                .insert(dev.into(), "192.0.2.1".parse().unwrap());
+            assert_eq!(
+                snap.decision(&offlink, g),
+                (backup.clone(), ExitReason::GatewayOfflink)
+            );
+            assert_eq!(
                 snap.exit(&config, g),
                 if full {
                     Exit::Primary(dev.to_owned())
@@ -1533,6 +1567,7 @@ mod tests {
             legacy.fallback = Fallback::Block;
             assert_eq!(snap.exit(&config, &legacy), Exit::Primary(dev.to_owned()));
             snap.interfaces[0].up = false;
+            assert_eq!(snap.decision(&config, g).1, ExitReason::LinkDown);
             assert_eq!(snap.exit(&config, g), backup);
             snap.interfaces.remove(0);
             snap.interfaces[0].up = false;
@@ -1770,6 +1805,7 @@ mod tests {
         let plan = Plan {
             xfrm: Default::default(),
             exits: Default::default(),
+            reasons: Default::default(),
             paths: vec![],
             routes: [("eth0".into(), vec![]), ("vpn0".into(), vec![])].into(),
             ports: BTreeSet::new(),

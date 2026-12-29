@@ -6,6 +6,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::VecDeque,
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read, Write},
     os::{
@@ -117,6 +118,10 @@ fn exchange<T: serde::de::DeserializeOwned>(path: &Path, req: Request) -> Result
 
 pub fn rpc(path: &Path, req: Request) -> Result<Response> {
     match exchange(path, req)? {
+        Response::Error(e) if e.starts_with("unknown variant `events`") => bail!(tr!(
+            "Журнал недоступен. Обновите и перезапустите службу SplitTun.",
+            "Exit history unavailable. Update and restart the SplitTun service."
+        )),
         // A strict older daemon may not understand locale. Never replay a write.
         Response::Error(e) if e.starts_with("unknown field `locale`") => bail!(tr!(
             "Служба не поддерживает выбор языка. Обновите и перезапустите службу SplitTun.",
@@ -124,6 +129,25 @@ pub fn rpc(path: &Path, req: Request) -> Result<Response> {
         )),
         Response::Error(e) => bail!("{e}"),
         result => Ok(result),
+    }
+}
+
+pub fn events(
+    path: &Path,
+    limit: usize,
+    group: Option<String>,
+    before: Option<u64>,
+) -> Result<Vec<ExitEvent>> {
+    match rpc(
+        path,
+        Request::Events {
+            limit,
+            group,
+            before,
+        },
+    )? {
+        Response::Events(items) => Ok(items),
+        _ => bail!(tr!("Неверный ответ службы", "Unexpected service response")),
     }
 }
 
@@ -250,11 +274,68 @@ fn store(path: &Path, disk: &Disk) -> Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+struct History(VecDeque<ExitEvent>);
+
+impl History {
+    fn record(&mut self, previous: &Plan, next: &Plan, active: Option<&Config>) {
+        for (group, new) in &next.exits {
+            let Some(old) = previous.exits.get(group).filter(|e| *e != new) else {
+                continue;
+            };
+            let reason = match new {
+                Exit::Primary(dev)
+                    if !matches!(old, Exit::Primary(_))
+                        && active.is_some_and(|c| {
+                            c.groups
+                                .iter()
+                                .any(|g| &g.name == group && &g.interface == dev)
+                        }) =>
+                {
+                    ExitReason::PrimaryRestored
+                }
+                _ => next.reasons[group],
+            };
+            let now = time::OffsetDateTime::now_utc();
+            let timestamp = format!(
+                "{}T{:02}:{:02}:{:02}.{:03}Z",
+                now.date(),
+                now.hour(),
+                now.minute(),
+                now.second(),
+                now.millisecond()
+            );
+            let sequence = self.0.back().map_or(1, |e| e.sequence + 1);
+            if self.0.len() == 100 {
+                self.0.pop_front();
+            }
+            self.0.push_back(ExitEvent {
+                sequence,
+                timestamp,
+                group: group.clone(),
+                previous: old.clone(),
+                new: new.clone(),
+                reason,
+            });
+        }
+    }
+    fn page(&self, limit: usize, group: Option<&str>, before: Option<u64>) -> Vec<ExitEvent> {
+        self.0
+            .iter()
+            .rev()
+            .filter(|e| group.is_none_or(|g| e.group == g) && before.is_none_or(|n| e.sequence < n))
+            .take(limit.min(20))
+            .cloned()
+            .collect()
+    }
+}
+
 struct Controller {
     path: PathBuf,
     demo: bool,
     disk: Disk,
     current: Option<Plan>,
+    history: History,
     warnings: Vec<Diagnostic>,
     refresh_error: Option<Diagnostic>,
 }
@@ -276,6 +357,7 @@ impl Controller {
             demo,
             disk,
             current: None,
+            history: History::default(),
             warnings: vec![],
             refresh_error: None,
         })
@@ -328,8 +410,12 @@ impl Controller {
         self.warnings = plan.warnings.clone();
         self.warnings.extend(cleanup);
         self.refresh_error = None;
-        self.current = Some(plan);
-        self.disk = next;
+        let previous = self.current.replace(plan);
+        let old = std::mem::replace(&mut self.disk, next);
+        if let (Some(previous), Some(current)) = (&previous, &self.current) {
+            self.history
+                .record(previous, current, old.state.active.as_ref());
+        }
         Ok(())
     }
     fn disable(&mut self) -> Result<()> {
@@ -430,6 +516,8 @@ impl Controller {
     fn report(&self) -> Response {
         let mut status = Status {
             exits: Default::default(),
+            exit_reasons: Default::default(),
+            waiting: vec![],
             state: self.disk.state.clone(),
             networks: vec![],
             interfaces: vec![],
@@ -456,6 +544,18 @@ impl Controller {
                 status.installed = self.demo || Kernel::intact(plan, Some(&snap))?;
                 if status.installed {
                     status.exits = plan.exits.clone();
+                    status.exit_reasons = plan.reasons.clone();
+                    if let Some(active) = &status.state.active {
+                        status.waiting = active
+                            .rules
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, r)| {
+                                r.enabled && r.kind == Kind::App && !plan.ready(&r.value)
+                            })
+                            .map(|(i, _)| i)
+                            .collect();
+                    }
                 }
             }
             status.networks = snap.networks();
@@ -472,6 +572,17 @@ impl Controller {
     }
     fn execute(&mut self, req: Request) -> Result<Response> {
         match req {
+            Request::Events {
+                limit,
+                group,
+                before,
+            } => {
+                return Ok(Response::Events(self.history.page(
+                    limit,
+                    group.as_deref(),
+                    before,
+                )));
+            }
             Request::Route { path, address } => {
                 ensure!(cgroup(&path), tr!("Неверная cgroup", "Invalid cgroup"));
                 let plan = self
@@ -485,8 +596,8 @@ impl Controller {
                 ensure!(
                     plan.ready(&path),
                     tr!(
-                        "Запустите приложение через SplitTun, затем обновите правила",
-                        "Start the app through SplitTun and refresh first"
+                        "Ожидается запуск приложения или обновление правила cgroup. Поиск маршрута не выполнен.",
+                        "Waiting for the application or cgroup rule refresh. Route lookup not performed."
                     )
                 );
                 ensure!(
@@ -868,6 +979,106 @@ mod tests {
             };
             Ok(output.to_string())
         })
+    }
+
+    #[test]
+    fn exit_history_commit_only_and_restart() {
+        let file = Fixture::new();
+        fs::write(&file.0, include_bytes!("../tests/state-0.11.json")).unwrap();
+        engine::TEST_COMMAND.set(|_, args| backend(args));
+        let mut ctl = Controller::new(file.0.clone(), true).unwrap();
+        ctl.restore().unwrap();
+        assert_eq!(ctl.disk.state.revision, 113);
+        assert_eq!(ctl.disk.state.draft.groups[0].interface, "wan0");
+        let mut config = ctl.disk.state.active.clone().unwrap();
+        assert_eq!(config.groups[0].interface, "vpn0");
+        assert_eq!(ctl.current.as_ref().unwrap().exits["Work"], Exit::Blocked);
+        assert_eq!(
+            ctl.current.as_ref().unwrap().reasons["Work"],
+            ExitReason::BackupUnavailable
+        );
+        ctl.execute(Request::Preview).unwrap();
+        ctl.execute(Request::Refresh).unwrap();
+        ctl.apply_config(config.clone(), true).unwrap();
+        assert!(ctl.history.0.is_empty());
+        let before = fs::read(&file.0).unwrap();
+        config.groups[0].fallback = Fallback::System;
+        ctl.demo = false;
+        engine::TEST_COMMAND.set(|_, args| {
+            ensure!(args != ["-c", "-f", "-"], "fixture install failure");
+            backend(args)
+        });
+        let e = ctl.apply_config(config.clone(), true).unwrap_err();
+        assert!(format!("{e:#}").contains("fixture install failure"));
+        assert!(ctl.history.0.is_empty());
+        assert_eq!(fs::read(&file.0).unwrap(), before);
+        ctl.demo = true;
+        ctl.apply_config(config, true).unwrap();
+        ctl.refresh().unwrap();
+        let events = ctl.history.page(20, Some("Work"), None);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].previous, Exit::Blocked);
+        assert_eq!(events[0].new, Exit::System);
+        assert_eq!(events[0].reason, ExitReason::LinkDown);
+        assert!(events[0].timestamp.ends_with('Z'));
+        assert!(!fs::read_to_string(&file.0).unwrap().contains("sequence"));
+        let mut restarted = Controller::new(file.0.clone(), true).unwrap();
+        restarted.restore().unwrap();
+        assert!(restarted.history.0.is_empty());
+    }
+
+    #[test]
+    fn exit_history_bounded_pages_and_legacy_status() {
+        let file = Fixture::new();
+        engine::TEST_COMMAND.set(|_, args| backend(args));
+        let mut ctl = Controller::new(file.0.clone(), true).unwrap();
+        let mut c: Config = serde_json::from_value(json!({
+            "groups":[{"name":"Work","interface":"tun0"}],
+            "rules":[{"name":"private","kind":"app","value":"/private.service","interface":"tun0","group":"Work"}]
+        })).unwrap();
+        for n in 0..=101 {
+            c.groups[0].fallback = if n % 2 == 0 {
+                Fallback::Block
+            } else {
+                Fallback::System
+            };
+            ctl.apply_config(c.clone(), false).unwrap();
+        }
+        assert_eq!(ctl.history.0.len(), 100);
+        assert_eq!(ctl.history.0.front().unwrap().sequence, 2);
+        let Response::Events(page) = ctl
+            .execute(Request::Events {
+                limit: 101,
+                before: None,
+                group: None,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(page.len(), 20);
+        assert_eq!(page[0].sequence, 101);
+        assert_eq!(page[19].sequence, 82);
+        assert!(!serde_json::to_string(&page).unwrap().contains("private"));
+        assert_eq!(ctl.history.page(1, Some("Work"), Some(82))[0].sequence, 81);
+        assert!(ctl.history.page(20, Some("Other"), None).is_empty());
+        let mut old = ctl.current.unwrap();
+        old.exits.insert("Work".into(), Exit::Backup("wan0".into()));
+        let mut new = old.clone();
+        new.exits
+            .insert("Work".into(), Exit::Primary("tun0".into()));
+        new.reasons.insert("Work".into(), ExitReason::PrimaryReady);
+        ctl.history.record(&old, &new, Some(&c));
+        assert_eq!(
+            ctl.history.0.back().unwrap().reason,
+            ExitReason::PrimaryRestored
+        );
+        let status: Status = serde_json::from_value(json!({
+            "draft":{"rules":[]},"revision":1,"active":null,"interfaces":[],
+            "mode":"live","installed":false,"warnings":[]
+        }))
+        .unwrap();
+        assert!(status.exit_reasons.is_empty() && status.waiting.is_empty());
     }
 
     #[test]

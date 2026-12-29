@@ -1712,6 +1712,8 @@ mod tests {
         }
         let mut state = Status {
             exits: Default::default(),
+            exit_reasons: Default::default(),
+            waiting: vec![],
             state: StateFile {
                 active: Some(config),
                 ..StateFile::default()

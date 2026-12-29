@@ -72,6 +72,8 @@ fn eight_parallel_logins() {
     }
     let state = Status {
         exits: Default::default(),
+        exit_reasons: Default::default(),
+        waiting: vec![],
         state: StateFile {
             revision: 1,
             draft: config.clone(),

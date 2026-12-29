@@ -83,6 +83,72 @@ impl Exit {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitReason {
+    PrimaryReady,
+    LinkDown,
+    RouteMissing,
+    GatewayOfflink,
+    BackupUnavailable,
+    PrimaryRestored,
+    #[serde(other)]
+    Unknown,
+}
+
+impl ExitReason {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PrimaryReady => tr!(
+                "есть маршрут через основной интерфейс",
+                "primary route available"
+            ),
+            Self::LinkDown => tr!(
+                "основной интерфейс выключен или отсутствует",
+                "primary link down or missing"
+            ),
+            Self::RouteMissing => tr!(
+                "нет подходящего основного маршрута",
+                "required primary route missing"
+            ),
+            Self::GatewayOfflink => tr!(
+                "основной шлюз вне локальной сети",
+                "primary gateway off-link"
+            ),
+            Self::BackupUnavailable => tr!(
+                "нет маршрута через основной и резервный выходы",
+                "no usable primary or backup route"
+            ),
+            Self::PrimaryRestored => tr!("основной маршрут восстановлен", "primary route restored"),
+            Self::Unknown => tr!("причина неизвестна", "reason unknown"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ExitEvent {
+    pub sequence: u64,
+    pub timestamp: String,
+    pub group: String,
+    pub previous: Exit,
+    pub new: Exit,
+    pub reason: ExitReason,
+}
+
+impl ExitEvent {
+    pub fn label(&self) -> String {
+        format!(
+            "#{} {} {}: {} → {} · {}",
+            self.sequence,
+            self.timestamp,
+            self.group,
+            self.previous.label(),
+            self.new.label(),
+            self.reason.label()
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
@@ -301,6 +367,11 @@ pub struct StateFile {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Status {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub exit_reasons: BTreeMap<String, ExitReason>,
+    /// Indices in active.rules, never draft rules. No cgroup paths are duplicated.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<usize>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub exits: BTreeMap<String, Exit>,
     #[serde(flatten)]
     pub state: StateFile,
@@ -316,6 +387,13 @@ pub struct Status {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Events {
+        limit: usize,
+        #[serde(default)]
+        group: Option<String>,
+        #[serde(default)]
+        before: Option<u64>,
+    },
     Route {
         path: String,
         address: std::net::IpAddr,
@@ -343,6 +421,7 @@ pub enum Request {
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)]
 pub enum Response {
+    Events(Vec<ExitEvent>),
     Route(serde_json::Value),
     Status(Status),
     Preview { text: String, warnings: Vec<String> },
