@@ -2,11 +2,97 @@
 
 # SplitTun
 
-[Русский](README.ru.md) · [Installation](ports/INSTALL.md) · [Builds](PORTS.md) · [Changelog](CHANGELOG.md) · [Apache-2.0](LICENSE)
+**Choose which apps use a VPN without losing access to your local network.** SplitTun is a Linux daemon that routes outgoing traffic by application, group, destination network or domain. It uses existing interfaces, so you keep your current VPN client and system DNS.
 
-Route an application's internet traffic through a VPN while keeping your home LAN and ZeroTier network directly accessible. Other applications keep using the system routes. Assign a profile to a group, select interfaces rather than IP addresses, and preview the policy before applying it.
+[Русский](README.ru.md) · [Installation](ports/INSTALL.md) · [VPN compatibility](docs/vpn.md) · [Security controls](docs/controls.md) · [Builds](PORTS.md) · [Apache-2.0](LICENSE)
 
-SplitTun is a Rust daemon for Linux with two alternative packages. It uses existing interfaces and the system resolver. It does not install a VPN, replace DNS, or turn off a browser's own DNS over HTTPS.
+## One browser, three paths
+
+Suppose Firefox needs the VPN for public sites, a direct route to the home NAS and a private connection to a ZeroTier server. Create a profile called `Work` and select the three interfaces. SplitTun tracks their connected subnets, so you do not need to maintain a list of local hosts.
+
+![Firefox in Work uses awg0 for the Internet, eth0 for LAN and zt0 for ZeroTier. Unmatched apps keep their system routes.](docs/routing.en.svg)
+
+- **For an app or group:** select a primary exit and the networks it can reach directly. Apps not matched by any rule keep the system routes.
+- **For a destination:** send an IPv4 or IPv6 subnet or an exact domain through a chosen interface. Domain rules match resolved addresses, not URL paths.
+- **Before changing the network:** edit a shared draft, inspect the proposed routes, then apply it. A saved draft does not change live traffic.
+
+SplitTun does not create VPN connections, authenticate to a provider or replace a firewall. If your VPN has already changed the system default route, unmatched programs still follow that route.
+
+## Try it
+
+The illustrations use example interface names and a single application. Expand a guide to see the controls. Replace `awg0`, `eth0`, `zt0` and `firefox.desktop` with values from `splittun networks` and `splittun apps`.
+
+<details open>
+<summary><strong>Web: assign Firefox to Work</strong></summary>
+
+Run `splittun web` as a regular operator and open the private local URL from the terminal. For remote access, see [HTTPS on selected interfaces](ports/INSTALL.md#web-access-from-another-computer).
+
+![Illustrated Web walkthrough: create Work, select Firefox, assign it, review the plan and launch after applying.](docs/walkthrough.en.svg)
+
+1. **App groups → + New group.** Enter `Work`, choose `awg0` and check `eth0` and `zt0` under **Direct access**. Select **Save draft**.
+2. **Choose apps.** Check Firefox, select `Work` as the target and click **Assign**. For a single app without a group, use **Networks** next to the app instead.
+3. **Preview → Apply.** Review the entire draft, including other operators’ edits. After confirmation, close any existing unmanaged Firefox instance, then use **Launch all** on the group. Existing processes do not move automatically.
+
+</details>
+
+<details>
+<summary><strong>TUI: configure a single app over SSH</strong></summary>
+
+Start `splittun tui`. Use this sequence to assign an interface directly rather than creating a group:
+
+| Task | Keys |
+|---|---|
+| Choose applications | <kbd>g</kbd>, then <kbd>↑</kbd> / <kbd>↓</kbd> and <kbd>Space</kbd> |
+| Select the primary exit | <kbd>←</kbd> / <kbd>→</kbd> |
+| Mark direct networks | <kbd>n</kbd>, arrows, <kbd>Space</kbd>, then <kbd>Esc</kbd> |
+| Save to draft and return | <kbd>Enter</kbd>, then <kbd>Esc</kbd> |
+| Preview, return, then apply when ready | <kbd>p</kbd>, <kbd>Esc</kbd>, <kbd>a</kbd> and confirm |
+
+Application launch uses the operator's systemd user session. For a server with no desktop entries, use network or domain rules instead.
+
+</details>
+
+<details>
+<summary><strong>CLI: create the same group and check the result</strong></summary>
+
+```bash
+splittun networks
+splittun apps
+splittun group-save Work awg0 --allow eth0 --allow zt0
+splittun group-add Work firefox.desktop
+splittun preview
+```
+
+Stop here to leave the active policy unchanged. After reviewing the full plan, close any unmanaged Firefox instances and run:
+
+```bash
+splittun apply
+splittun group-run Work
+splittun profile firefox.desktop
+```
+
+Check the active primary interface and both direct networks. To remove **all** active SplitTun rules, use `splittun disable` only if returning to system routes is safe for your connection.
+
+</details>
+
+<details>
+<summary><strong>Demo: explore the UI without applying kernel routes</strong></summary>
+
+With the binary installed, start an isolated demo as a regular user. This uses its own socket and state file, reads actual interface names and leaves kernel routing untouched.
+
+```bash
+d=$(mktemp -d)
+printf 'Run in another terminal: splittun --socket %q web\n' "$d/demo.sock"
+splittun --socket "$d/demo.sock" demo --state "$d/state.json"
+```
+
+Copy the printed command into a second terminal. You can replace `web` with `tui`. Confirm the UI shows demo mode. The demo does not launch applications. Stop both processes with Ctrl+C.
+
+</details>
+
+## Choose an edition
+
+This page describes **0.10.0 on main**. The 0.9.0 CLI release does not include TUI or Web. For 0.10.0 use matching [CI artifacts](https://github.com/General-Beck/splittun/actions/workflows/ci.yml) or [build from source](PORTS.md) if the version is not yet in Releases.
 
 | Install one package | Interfaces | Use case |
 |---|---|---|
@@ -15,9 +101,11 @@ SplitTun is a Rust daemon for Linux with two alternative packages. It uses exist
 
 Both packages provide `/usr/bin/splittun`, `splittun-setup` and the same systemd units. They share the state format and cannot be installed together. Targets: Ubuntu 26.04 amd64 and arm64, Ubuntu 24.04 riscv64 (RV64GC, LP64D).
 
+[Changelog](CHANGELOG.md) · [Operator guidance](SECURITY.md) · [Third-party notices](NOTICE.md)
+
 ## Quick start
 
-Download the matching DEB and SHA256SUMS from [Releases](https://github.com/General-Beck/splittun/releases). Choose `package=splittun` for the desktop edition instead. Check your OS, verify the checksum and read the simulated APT changes before installing.
+Use a matching DEB and SHA256SUMS from the same build. For [Releases](https://github.com/General-Beck/splittun/releases), download both files. For per-architecture CI archives, rename the included `SHA256SUMS-ARCH` to `SHA256SUMS`. Choose `package=splittun` for the desktop edition instead. Check your OS, verify the checksum and read the simulated APT changes before installing.
 
 ```bash
 package=splittun-cli
@@ -39,22 +127,9 @@ splittun networks
 
 For an existing installation, [back up the state and follow the upgrade instructions](ports/INSTALL.md). Restart the daemon before using the 0.10 client. Do not apply a pending draft just to upgrade.
 
-## Example: an app group
+## Launch requirements
 
-Use actual interface names and desktop IDs from your computer. This example uses awg0 as the main exit, and eth0 and zt0 for their directly connected networks. Other destinations still go through awg0.
-
-```bash
-splittun apps
-splittun group-save Work awg0 --allow eth0 --allow zt0
-splittun group-add Work firefox.desktop
-splittun preview
-# Only after reviewing the plan:
-splittun apply
-splittun group-run Work
-splittun profile firefox.desktop
-```
-
-Close unmanaged application instances before launching them through SplitTun. Existing processes are not moved retroactively. Desktop entry commands need installed application entries; launching through a cgroup needs a systemd user session, not the tray. To run an arbitrary command, use `splittun prepare NAME`, add its printed cgroup to an app rule, review and apply the draft, then use `splittun run NAME -- COMMAND`.
+Desktop entry commands need installed application entries; launching through a cgroup needs a systemd user session, not the tray. To run an arbitrary command, use `splittun prepare NAME`, add its printed cgroup to an app rule, review and apply the draft, then use `splittun run NAME -- COMMAND`.
 
 ## Controls
 

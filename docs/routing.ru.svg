@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="398" viewBox="0 0 1000 398" role="img" aria-label="Куда идёт трафик с профилем Work">
+<title>Куда идёт трафик с профилем Work</title>
+<rect x="1" y="1" width="998" height="396" rx="18" fill="#10151d" stroke="#364555"/>
+<text x="32" y="41" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="700" text-anchor="start" fill="#afc0d2">ПРИЛОЖЕНИЕ</text>
+<text x="328" y="41" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="700" text-anchor="start" fill="#afc0d2">ПРОФИЛЬ</text>
+<text x="626" y="41" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="700" text-anchor="start" fill="#afc0d2">НАЗНАЧЕНИЕ</text>
+<text x="966" y="41" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="700" text-anchor="end" fill="#afc0d2">ИНТЕРФЕЙС</text>
+<path d="M32 57H968" stroke="#364555" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<rect x="32" y="137" width="225" height="82" rx="12" fill="#19222e" stroke="#364555"/>
+<rect x="52" y="162" width="40" height="31" rx="5" fill="none" stroke="#92c6ff"/>
+<path d="M53 172H91" stroke="#92c6ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<circle cx="60" cy="167" r="1.6" fill="#92c6ff"/>
+<circle cx="66" cy="167" r="1.6" fill="#92c6ff"/>
+<text x="107" y="185" font-family="DejaVu Sans,Arial,sans-serif" font-size="22" font-weight="700" text-anchor="start" fill="#f0f6fc">Firefox</text>
+<path d="M257 178H325" stroke="#89ebcb" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path d="M317 172l7 6 -7 6" stroke="#89ebcb" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<rect x="328" y="119" width="188" height="118" rx="12" fill="#17342f" stroke="#437a69"/>
+<text x="422" y="152" font-family="DejaVu Sans,Arial,sans-serif" font-size="16" font-weight="600" text-anchor="middle" fill="#89ebcb">SplitTun</text>
+<text x="422" y="184" font-family="DejaVu Sans,Arial,sans-serif" font-size="26" font-weight="700" text-anchor="middle" fill="#f0f6fc">Work</text>
+<text x="422" y="213" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" text-anchor="middle" fill="#89ebcb">3 маршрута</text>
+<path d="M516 150H549Q560 150 560 139V111Q560 100 571 100H619" stroke="#89ebcb" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path d="M612 94l7 6 -7 6" stroke="#89ebcb" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<rect x="626" y="69" width="342" height="62" rx="12" fill="#19222e" stroke="#364555"/>
+<rect x="639" y="84" width="5" height="32" rx="2" fill="#89ebcb" stroke="#89ebcb"/>
+<text x="657" y="96" font-family="DejaVu Sans,Arial,sans-serif" font-size="18" font-weight="700" text-anchor="start" fill="#f0f6fc">Интернет</text>
+<text x="657" y="117" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="400" text-anchor="start" fill="#afc0d2">Основной выход VPN</text>
+<text x="951" y="106" font-family="DejaVu Sans Mono,monospace" font-size="18" font-weight="600" text-anchor="end" fill="#89ebcb">awg0</text>
+<path d="M516 178H619" stroke="#92c6ff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path d="M612 172l7 6 -7 6" stroke="#92c6ff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<rect x="626" y="147" width="342" height="62" rx="12" fill="#19222e" stroke="#364555"/>
+<rect x="639" y="162" width="5" height="32" rx="2" fill="#92c6ff" stroke="#92c6ff"/>
+<text x="657" y="174" font-family="DejaVu Sans,Arial,sans-serif" font-size="18" font-weight="700" text-anchor="start" fill="#f0f6fc">Домашняя сеть</text>
+<text x="657" y="195" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="400" text-anchor="start" fill="#afc0d2">Напрямую · роутер, NAS</text>
+<text x="951" y="184" font-family="DejaVu Sans Mono,monospace" font-size="18" font-weight="600" text-anchor="end" fill="#92c6ff">eth0</text>
+<path d="M516 206H549Q560 206 560 217V245Q560 256 571 256H619" stroke="#ffca86" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path d="M612 250l7 6 -7 6" stroke="#ffca86" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<rect x="626" y="225" width="342" height="62" rx="12" fill="#19222e" stroke="#364555"/>
+<rect x="639" y="240" width="5" height="32" rx="2" fill="#ffca86" stroke="#ffca86"/>
+<text x="657" y="252" font-family="DejaVu Sans,Arial,sans-serif" font-size="18" font-weight="700" text-anchor="start" fill="#f0f6fc">ZeroTier</text>
+<text x="657" y="273" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="400" text-anchor="start" fill="#afc0d2">Напрямую · узлы сети</text>
+<text x="951" y="262" font-family="DejaVu Sans Mono,monospace" font-size="18" font-weight="600" text-anchor="end" fill="#ffca86">zt0</text>
+<path d="M32 303H968" stroke="#364555" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<text x="32" y="352" font-family="DejaVu Sans,Arial,sans-serif" font-size="18" font-weight="700" text-anchor="start" fill="#f0f6fc">Другие приложения</text>
+<path d="M270 346H609" stroke="#afc0d2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path d="M602 340l7 6 -7 6" stroke="#afc0d2" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<text x="626" y="342" font-family="DejaVu Sans,Arial,sans-serif" font-size="19" font-weight="700" text-anchor="start" fill="#f0f6fc">Системные маршруты</text>
+<text x="626" y="367" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" text-anchor="start" fill="#afc0d2">Если нет другого правила</text>
+</svg>
