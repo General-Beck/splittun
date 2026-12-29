@@ -2,7 +2,7 @@
 
 [Русский](PORTS.ru.md) · [Installation](ports/INSTALL.md)
 
-Run as a regular user on Ubuntu x86-64 in a path without spaces. Use Cargo, rustc, rust-lld, dpkg-dev, jq, gcc, binutils, desktop-file-utils, bash, apt, curl, xz-utils, gpgv, ubuntu-keyring and qemu-user. Cargo.lock is mandatory. Set CARGO_NET_OFFLINE=true only with an up-to-date local Cargo cache.
+Run as a regular user on Ubuntu x86-64 in a path without spaces. Use Cargo, rustc, rust-lld, clang, llvm-ar, openssl, dpkg-dev, jq, gcc, binutils, desktop-file-utils, bash, apt, curl, xz-utils, gpgv, ubuntu-keyring and qemu-user. Cargo.lock is mandatory. Set CARGO_NET_OFFLINE=true only with an up-to-date local Cargo cache.
 
 ```bash
 bash build-deb.sh dist desktop
@@ -18,7 +18,7 @@ On a clean host, the cross scripts fetch Ubuntu base release indexes from https:
 a=riscv64
 bash ports/prepare.sh "$a"
 bash ports/build.sh "$a" dist cli
-pkg="dist/splittun-cli_0.9.0-1_${a}.deb"
+pkg="dist/splittun-cli_0.10.0-1_${a}.deb"
 bash ports/prepare.sh "$a" "$pkg"
 bash ports/demo.sh "$pkg"
 bash ports/prepare.sh "$a" vm
@@ -31,9 +31,9 @@ For the native VM tests, pass a matching Ubuntu kernel image package and use ins
 
 ```bash
 bash tests/qemu-ubuntu.sh target/package-desktop/release/splittun /path/to/linux-image.deb
-bash tests/deb-vm.sh dist/splittun_0.9.0-1_amd64.deb /path/to/vmlinuz
+bash tests/deb-vm.sh dist/splittun_0.10.0-1_amd64.deb /path/to/vmlinuz
 ```
 
-The CLI edition uses `--no-default-features`. Axum, Tokio, ksni, zbus and crossterm are excluded from the runtime dependency graph. The full and CLI packages are built into separate Cargo output directories.
+The CLI edition uses `--no-default-features`. Axum, Tokio, rustls and crossterm are included; ksni and zbus are excluded. The full and CLI packages are built into separate Cargo output directories.
 
 Prefer DEB installation. For a fresh manual installation from source only, build with `cargo build --locked --release --no-default-features` and run `sudo env SPLITTUN_VARIANT=cli bash install.sh target/release/splittun`. Do not mix a manual installation with DEB packages.

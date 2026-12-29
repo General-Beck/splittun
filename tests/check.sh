@@ -13,7 +13,9 @@ cargo clippy --locked --no-default-features --all-targets -- -D warnings
 cargo test --locked --no-default-features
 cargo build --locked --no-default-features
 bash tests/cli.sh target/debug/splittun
-if cargo tree --locked --no-default-features --edges normal --prefix none | grep -E '^(ksni|zbus|axum|tokio|crossterm) '; then
+bash tests/demo.sh target/debug/splittun cli
+bash tests/https.sh target/debug/splittun
+if cargo tree --locked --no-default-features --edges normal --prefix none | grep -E '^(ksni|zbus) '; then
     echo "Desktop dependency in headless build" >&2
     exit 1
 fi
@@ -24,6 +26,7 @@ bin=target/debug/splittun
 v=$(dpkg-parsechangelog -SVersion)
 [[ $("$bin" --version) == "splittun ${v%%-*}" ]]
 bash tests/demo.sh "$bin"
+bash tests/https.sh "$bin"
 bash ports/profiles.sh "$bin"
 bash ports/status-limit.sh "$bin"
 node ports/profile.cjs

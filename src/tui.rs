@@ -568,9 +568,15 @@ impl Ui {
                     h - 3,
                     Color::Grey,
                     false,
+                    #[cfg(feature = "desktop")]
                     tr!(
                         "  p группы  n сети  w шлюз  l запуск  a автозапуск  r обновить  Esc назад",
                         "  p groups  n networks  w gateway  l launch  a autostart  r refresh  Esc back"
+                    ),
+                    #[cfg(not(feature = "desktop"))]
+                    tr!(
+                        "  p группы  n сети  w шлюз  l запуск  r обновить  Esc назад",
+                        "  p groups  n networks  w gateway  l launch  r refresh  Esc back"
                     ),
                 )?;
             }
@@ -1127,6 +1133,7 @@ impl Ui {
                         };
                     }
                 }
+                #[cfg(feature = "desktop")]
                 KeyCode::Char('a') => {
                     if let Some(item) = items.get_mut(pick.row) {
                         crate::login::set(socket, std::slice::from_ref(&item.id), !item.autostart)?;

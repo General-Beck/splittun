@@ -11,11 +11,10 @@ mod model;
 mod service;
 #[cfg(feature = "desktop")]
 mod tray;
-#[cfg(feature = "desktop")]
 mod tui;
 mod tunnel;
-#[cfg(feature = "desktop")]
 mod web;
+mod web_net;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
@@ -66,15 +65,10 @@ enum CliCommand {
     Disable,
     #[command(about = tr!("Обновить DNS и маршруты действующей политики", "Refresh DNS and the active routes"))]
     Refresh,
-    #[cfg(feature = "desktop")]
     #[command(about = tr!("Терминальный интерфейс", "Open the terminal interface"))]
     Tui,
-    #[cfg(feature = "desktop")]
-    #[command(about = tr!("Локальный Web UI (адрес с ключом печатается в терминале)", "Start the local Web UI and print its access URL"))]
-    Web {
-        #[arg(long, default_value_t = 9177)]
-        port: u16,
-    },
+    #[command(about = tr!("Web UI: локально или по HTTPS на выбранных интерфейсах", "Web UI: local or HTTPS on selected interfaces"))]
+    Web(web_net::Options),
     #[cfg(feature = "desktop")]
     #[command(about = tr!("Приложение в трее: запуск программ по группам и Web UI", "Start the tray, application launcher and Web UI"))]
     Tray {
@@ -396,10 +390,8 @@ fn main() -> Result<()> {
         ),
         CliCommand::Disable => print_rpc(socket, Request::Disable),
         CliCommand::Refresh => print_rpc(socket, Request::Refresh),
-        #[cfg(feature = "desktop")]
         CliCommand::Tui => tui::run(socket),
-        #[cfg(feature = "desktop")]
-        CliCommand::Web { port } => web::run(socket.clone(), port),
+        CliCommand::Web(options) => web::run(socket.clone(), options),
         #[cfg(feature = "desktop")]
         CliCommand::Tray { background, login } => {
             tray::run(socket.clone(), background || login, login)

@@ -27,6 +27,9 @@ if [[ ! -L $sys/lib ]]; then
     sys=$d/link
 fi
 lib=$sys/usr/lib/$cpu-linux-gnu
+cc_target=${target//-/_}
+export "CC_$cc_target=${CLANG:-clang}" "AR_$cc_target=llvm-ar"
+export "CFLAGS_$cc_target=--target=$cpu-unknown-linux-gnu --sysroot=$sys -I$sys/usr/include/$cpu-linux-gnu"
 gccdir=$sys/usr/lib/gcc/$cpu-linux-gnu/$gcc
 export CARGO_TARGET_DIR=$d/cargo-$variant
 export RUSTFLAGS="--sysroot=$rust -Clinker=$lld -Clinker-flavor=ld.lld -Clink-arg=--sysroot=$sys -Lnative=$lib -Lnative=$gccdir -Clink-arg=--dynamic-linker=/lib/$ld -Clink-arg=$lib/Scrt1.o -Clink-arg=$lib/crti.o -Clink-arg=$gccdir/crtbeginS.o -Clink-arg=$gccdir/crtendS.o -Clink-arg=$lib/crtn.o -Clink-arg=--build-id=sha1"

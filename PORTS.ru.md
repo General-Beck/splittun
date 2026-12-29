@@ -1,10 +1,10 @@
-# SplitTun: два порта 0.9.0-1
+# SplitTun: два порта 0.10.0-1
 
-Сначала прочитайте [инструкцию по установке](ports/INSTALL.ru.md) и [историю изменений](CHANGELOG.md). Для amd64 на Ubuntu 26.04 используется `bash build-deb.sh dist`. Для ARM64 и RISC-V применяются отдельные скрипты ports/. Версия всех пакетов берётся из debian/changelog.
+Сначала прочитайте [инструкцию по установке](ports/INSTALL.ru.md) и [историю изменений](CHANGELOG.ru.md). Для amd64 на Ubuntu 26.04 используется `bash build-deb.sh dist`. Для ARM64 и RISC-V применяются отдельные скрипты ports/. Версия всех пакетов берётся из debian/changelog.
 
 ## Сборка
 
-Сценарии рассчитаны на Linux x86_64 с GNU-утилитами, Bash, Cargo, rustc, rust-lld, curl, gpgv, ubuntu-keyring, dpkg-dev, apt, xz-utils, jq, desktop-file-utils, binutils, util-linux и qemu-user. В проверенной сборке использованы Ubuntu 26.04, Rust 1.101.0 и QEMU 10.2.1. Cargo.lock обязателен. Работайте без sudo, в пути без пробелов. При сборке из чистого снимка нужны сеть и достаточное место для двух каталогов Cargo.
+Сценарии рассчитаны на Linux x86_64 с GNU-утилитами, Bash, Cargo, rustc, rust-lld, clang, llvm-ar, openssl, curl, gpgv, ubuntu-keyring, dpkg-dev, apt, xz-utils, jq, desktop-file-utils, binutils, util-linux и qemu-user. В проверенной сборке использованы Ubuntu 26.04, Rust 1.101.0 и QEMU 10.2.1. Cargo.lock обязателен. Работайте без sudo, в пути без пробелов. При сборке из чистого снимка нужны сеть и достаточное место для двух каталогов Cargo.
 
 ```bash
 rustup target add aarch64-unknown-linux-gnu riscv64gc-unknown-linux-gnu
@@ -48,7 +48,7 @@ NODE_PATH="$PWD/target/ui/node_modules" node ports/profile.cjs
 a=riscv64
 bash ports/prepare.sh "$a"
 bash ports/build.sh "$a" dist desktop  # или cli для серверной сборки
-pkg="dist/splittun_0.9.0-1_${a}.deb"
+pkg="dist/splittun_0.10.0-1_${a}.deb"
 bash ports/prepare.sh "$a" "$pkg"
 bash ports/demo.sh "$pkg"
 bash ports/prepare.sh "$a" vm
@@ -57,4 +57,4 @@ bash ports/vm.sh "$a" "$pkg"  # третий аргумент: старый DEB 
 
 Для обеих архитектур с VM выполните `VM=1 bash ports/all.sh dist`. Гостевая система использует временный initramfs, без внешнего NIC, образов системных дисков и каталогов хоста. Не запускайте guest.sh, drift.sh, tests/deb-guest.sh и tests/kernel-vm.sh вручную. Файл drift.sh встраивается внутрь гостевого теста. Гостевой тест проверяет потерю выбранных ip rule, имитирует ошибки удаления правил в двух точках и возобновляет очистку через refresh или перезапуск. Все проверки P1 обязательны и завершают тест с ошибкой при регрессии.
 
-Обе редакции проходят обязательные проверки. Вариант cli собирается с --no-default-features без серверной части Web, TUI и трея. Протоколы тестов остаются локальными.
+Обе редакции проходят обязательные проверки. Вариант cli собирается с --no-default-features с Web и TUI, но без трея. Протоколы тестов остаются локальными.

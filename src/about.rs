@@ -31,7 +31,7 @@ pub fn description() -> String {
     #[cfg(feature = "desktop")]
     let interfaces = tr!("CLI · TUI · Web · трей", "CLI · TUI · Web · tray");
     #[cfg(not(feature = "desktop"))]
-    let interfaces = "CLI";
+    let interfaces = "CLI · TUI · Web";
     tfmt!(
         "SplitTun {}\nLinux · {} · DEB {}\n\nМаршрутизация приложений,\nсетей и доменов по правилам.\n\n{interfaces}\nsystemd · cgroup v2 · nftables\nDNS: системный\nApache-2.0\n\nСправка: splittun --help",
         "SplitTun {}\nLinux · {} · DEB {}\n\nRoute applications, networks\nand domains by policy.\n\n{interfaces}\nsystemd · cgroup v2 · nftables\nDNS: system resolver\nApache-2.0\n\nHelp: splittun --help",

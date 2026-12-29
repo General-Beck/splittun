@@ -16,10 +16,15 @@ use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
+};
+#[cfg(feature = "desktop")]
+use std::{
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
+#[cfg(feature = "desktop")]
 const CODE_LIFETIME: Duration = Duration::from_secs(60);
 
 struct Web {
@@ -28,15 +33,17 @@ struct Web {
     origin: String,
     token: String,
     /// Single-use codes. Command lines are public, so the browser never gets the key there.
+    #[cfg(feature = "desktop")]
     codes: Mutex<Vec<(String, Instant)>>,
 }
 
-fn random_key() -> Result<String> {
+pub(crate) fn random_key() -> Result<String> {
     let mut random = [0u8; 32];
     File::open("/dev/urandom")?.read_exact(&mut random)?;
     Ok(random.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+#[cfg(feature = "desktop")]
 impl Web {
     fn redeem(&self, code: &str) -> bool {
         let mut codes = self.codes.lock().unwrap_or_else(|e| e.into_inner());
@@ -103,6 +110,14 @@ static INDEX: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         .replace("{{ARCH}}", build.arch)
         .replace("{{DEB_ARCH}}", build.deb_arch)
         .replace("{{LANG}}", crate::i18n::language())
+        .replace(
+            "{{EDITION}}",
+            if cfg!(feature = "desktop") {
+                "desktop"
+            } else {
+                "cli"
+            },
+        )
 });
 
 async fn index(State(s): State<Arc<Web>>, h: HeaderMap) -> HttpResponse {
@@ -131,8 +146,8 @@ async fn api(State(s): State<Arc<Web>>, h: HeaderMap, body: Bytes) -> HttpRespon
                 StatusCode::FORBIDDEN,
                 Json(Response::Error(message(
                     &h,
-                    "Нет доступа к локальному Web UI",
-                    "Access to the local Web UI was denied",
+                    "Нет доступа к Web UI",
+                    "Access to the Web UI was denied",
                 ))),
             )
                 .into_response(),
@@ -184,8 +199,8 @@ async fn desktop_api(State(s): State<Arc<Web>>, h: HeaderMap, body: Bytes) -> Ht
                 StatusCode::FORBIDDEN,
                 Json(DesktopResponse::Error(message(
                     &h,
-                    "Нет доступа к локальному Web UI",
-                    "Access to the local Web UI was denied",
+                    "Нет доступа к Web UI",
+                    "Access to the Web UI was denied",
                 ))),
             )
                 .into_response(),
@@ -231,6 +246,7 @@ async fn desktop_api(State(s): State<Arc<Web>>, h: HeaderMap, body: Bytes) -> Ht
 }
 
 /// Exchanges a single-use code from the tray for the key of this Web UI.
+#[cfg(feature = "desktop")]
 async fn login(State(s): State<Arc<Web>>, h: HeaderMap, body: Bytes) -> HttpResponse {
     let local = header(&h, "host") == Some(s.host.as_str())
         && header(&h, "origin") == Some(s.origin.as_str());
@@ -255,8 +271,10 @@ pub struct Server {
     web: Arc<Web>,
 }
 
+#[cfg(feature = "desktop")]
 pub struct Opener(Arc<Web>);
 
+#[cfg(feature = "desktop")]
 impl Opener {
     pub fn url(&self) -> Result<String> {
         let code = random_key()?;
@@ -270,36 +288,66 @@ impl Opener {
 impl Server {
     pub async fn bind(socket: &Path, port: u16) -> Result<Self> {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-        let host = listener.local_addr()?.to_string();
-        let web = Arc::new(Web {
-            socket: socket.to_owned(),
-            origin: format!("http://{host}"),
-            host,
-            token: format!("Bearer {}", random_key()?),
-            codes: Mutex::default(),
-        });
+        let web = web_state(socket, listener.local_addr()?, "http", &random_key()?);
         Ok(Self { listener, web })
     }
+    #[cfg(feature = "desktop")]
     pub fn opener(&self) -> Opener {
         Opener(self.web.clone())
     }
     pub async fn serve(self) -> Result<()> {
-        let app = Router::new()
-            .route("/", get(index))
-            .route("/style.css", get(css))
-            .route("/app.js", get(js))
-            .route("/api", post(api))
-            .route("/api/desktop", post(desktop_api))
-            .route("/api/login", post(login))
-            .layer(DefaultBodyLimit::max(MAX_REQUEST as usize))
-            .with_state(self.web);
-        axum::serve(self.listener, app).await?;
+        axum::serve(self.listener, router(self.web)).await?;
         Ok(())
     }
 }
 
+fn web_state(socket: &Path, addr: std::net::SocketAddr, scheme: &str, key: &str) -> Arc<Web> {
+    let host = if matches!((scheme, addr.port()), ("https", 443) | ("http", 80)) {
+        match addr.ip() {
+            std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+            ip => ip.to_string(),
+        }
+    } else {
+        addr.to_string()
+    };
+    Arc::new(Web {
+        socket: socket.to_owned(),
+        origin: format!("{scheme}://{host}"),
+        host,
+        token: format!("Bearer {key}"),
+        #[cfg(feature = "desktop")]
+        codes: Mutex::default(),
+    })
+}
+
+pub(crate) fn https_router(
+    socket: &Path,
+    addr: std::net::SocketAddr,
+    key: &str,
+) -> (String, Router) {
+    let state = web_state(socket, addr, "https", key);
+    (state.origin.clone(), router(state))
+}
+
+fn router(state: Arc<Web>) -> Router {
+    let app = Router::new()
+        .route("/", get(index))
+        .route("/style.css", get(css))
+        .route("/app.js", get(js))
+        .route("/api", post(api))
+        .route("/api/desktop", post(desktop_api));
+    #[cfg(feature = "desktop")]
+    let app = if state.origin.starts_with("http://") {
+        app.route("/api/login", post(login))
+    } else {
+        app
+    };
+    app.layer(DefaultBodyLimit::max(MAX_REQUEST as usize))
+        .with_state(state)
+}
+
 #[tokio::main]
-pub async fn run(socket: PathBuf, port: u16) -> Result<()> {
+pub async fn run(socket: PathBuf, options: crate::web_net::Options) -> Result<()> {
     ensure!(
         unsafe { libc::geteuid() } != 0,
         "{}",
@@ -308,11 +356,14 @@ pub async fn run(socket: PathBuf, port: u16) -> Result<()> {
             "Run the Web UI as a regular user"
         )
     );
-    service::status(&socket).context(tr!(
+    let status = service::status(&socket).context(tr!(
         "Не удалось подключиться к службе",
         "Could not connect to the service"
     ))?;
-    let server = Server::bind(&socket, port).await?;
+    if options.network() {
+        return crate::web_net::run(&socket, options, &status.interfaces).await;
+    }
+    let server = Server::bind(&socket, options.port).await?;
     let key = server.web.token.trim_start_matches("Bearer ");
     println!("SplitTun Web UI: {}/#key={key}", server.web.origin);
     server.serve().await

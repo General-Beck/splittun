@@ -1,5 +1,8 @@
 "use strict";
 const $ = id => document.getElementById(id);
+const desktopEdition = document.documentElement.dataset.edition !== "cli";
+$("endpoint").textContent = location.host + (location.protocol === "https:" ? " · HTTPS" : " · HTTP");
+$("login-panel").hidden = !desktopEdition;
 let language = document.documentElement.lang === "en" ? "en" : "ru";
 try {
   const saved = localStorage.getItem("splittun-language");
@@ -25,7 +28,7 @@ $("language").addEventListener("change", () => {
   try { localStorage.setItem("splittun-language", language); } catch { /* Session only. */ }
   localize();
   // Fetch localized diagnostics without resubmitting forms or replaying a tray code.
-  if (!key && !once) notify(missingKey(), true);
+  if (!key && !once) showAccess();
   else if (state && !busy && !appsBusy && !loginBusy) {
     $("login-feedback").textContent = "";
     act({op: "status"});
@@ -36,18 +39,42 @@ $("about-open").addEventListener("click", () => $("about").showModal());
 $("about-close").addEventListener("click", () => $("about").close());
 let key = sessionStorage.getItem("splittun-key") || "";
 const fragment = new URLSearchParams(location.hash.slice(1)).get("key");
-if (fragment && /^[0-9a-f]{64}$/.test(fragment)) {
+if (fragment && location.protocol === "http:" && /^[0-9a-f]{64}$/.test(fragment)) {
   key = fragment;
   sessionStorage.setItem("splittun-key", key);
   history.replaceState(null, "", "/");
 }
 const once = new URLSearchParams(location.hash.slice(1)).get("once");
-if (once || openAbout) history.replaceState(null, "", "/");
+if (once || openAbout || fragment) history.replaceState(null, "", "/");
 let state = null, editing = null, editRevision = 0, pending = null, busy = false;
 let apps = [], appsBusy = false, appsLoaded = false, appsError = "", listRevision = 0;
 let startup = null, loginBusy = false, iconsLoaded = false;
 const pictures = new Map();
 const selectedApps = new Set();
+function showAccess(error = "") {
+  key = "";
+  sessionStorage.removeItem("splittun-key");
+  $("access-error").textContent = error;
+  $("access").hidden = false;
+  document.querySelector("main").hidden = true;
+  $("logout").hidden = $("status").hidden = true;
+  for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+  $("access-key").value = "";
+  $("access-key").focus();
+}
+$("access").addEventListener("submit", async e => {
+  e.preventDefault();
+  if (busy) return;
+  const candidate = $("access-key").value;
+  $("access-key").value = "";
+  key = candidate;
+  await act({op:"status"});
+  if (key === candidate && state && $("access").hidden) sessionStorage.setItem("splittun-key", key);
+});
+$("logout").addEventListener("click", () => {
+  sessionStorage.removeItem("splittun-key");
+  location.replace("/");
+});
 function el(tag, value = "", cls = "") {
   const node = document.createElement(tag);
   node.textContent = value;
@@ -71,6 +98,7 @@ async function rpc(request, endpoint = "/api", whole = false) {
     body: JSON.stringify(request)
   });
   const responseBody = await response.json();
+  if (response.status === 403) showAccess(responseBody.data);
   if (!response.ok || responseBody.type === "error") throw Error(responseBody.data || t("Запрос не выполнен.", "Request failed."));
   return whole ? responseBody : responseBody.data;
 }
@@ -312,6 +340,7 @@ function unavailableReason(reason) {
   }
 }
 function renderStartup() {
+  if (!desktopEdition) return;
   const master = $("tray-login");
   const locked = loginBusy || !startup || state?.mode !== "live";
   master.checked = !!startup?.tray;
@@ -425,7 +454,7 @@ async function reloadApps(message, {failed = false, refresh = false} = {}) {
   try {
     const [items, prefs] = await Promise.all([
       rpc({op: "list"}, "/api/desktop"),
-      rpc({op: "startup"}, "/api/desktop").catch(error => {
+      !desktopEdition ? null : rpc({op: "startup"}, "/api/desktop").catch(error => {
         if (revision === listRevision) $("login-feedback").textContent = error.message;
         return null;
       })
@@ -436,7 +465,7 @@ async function reloadApps(message, {failed = false, refresh = false} = {}) {
     appsLoaded = true;
     const ids = new Set(apps.map(a => a.id));
     for (const id of selectedApps) if (!ids.has(id)) selectedApps.delete(id);
-    loadIcons();
+    if (desktopEdition) loadIcons();
     notify(message, failed);
   } catch (error) {
     if (revision !== listRevision) return;
@@ -681,8 +710,17 @@ function render() {
 async function act(request, message = "") {
   busy = true;
   render();
-  try { state = await rpc(request); await reloadApps(message, {refresh: request.op === "status"}); }
-  catch (error) { notify(error.message, true); }
+  try {
+    state = await rpc(request);
+    $("access").hidden = true;
+    document.querySelector("main").hidden = false;
+    $("logout").hidden = $("status").hidden = false;
+    await reloadApps(message, {refresh: request.op === "status"});
+  }
+  catch (error) {
+    if (!state || !$("access").hidden) showAccess(error.message);
+    else notify(error.message, true);
+  }
   finally { busy = false; render(); }
 }
 function kindHelp() {
@@ -793,6 +831,7 @@ $("preview").addEventListener("click", async () => {
 });
 // The tray opens the page with a single-use code, which is exchanged for the key here.
 async function start() {
+  if (!key && !once) return showAccess();
   if (openAbout) $("about").showModal();
   if (once) {
     try {

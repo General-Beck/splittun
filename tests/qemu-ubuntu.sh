@@ -26,7 +26,7 @@ cp tests/vm-init.sh "$root/init"
 chmod 0755 "$root/init"
 
 keep() { cp -L --parents "$1" "$root"; }
-binaries=(/bin/busybox /bin/bash /bin/kmod /usr/bin/ip /usr/sbin/nft /usr/bin/systemd-socket-activate /usr/bin/timeout /usr/bin/curl "$tool")
+binaries=(/bin/busybox /bin/bash /bin/kmod /usr/bin/ip /usr/sbin/nft /usr/bin/systemd-socket-activate /usr/bin/timeout /usr/bin/curl /usr/bin/setpriv "$tool")
 for file in "${binaries[@]}" "$binary"; do
     if [[ $file != "$binary" ]]; then keep "$file"; fi
     while IFS= read -r lib; do [[ -n $lib ]] && keep "$lib"; done < <(ldd "$file" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if ($i ~ /^\//) print $i}')

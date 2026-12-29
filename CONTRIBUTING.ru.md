@@ -1,6 +1,6 @@
 # Разработка SplitTun
 
-Используйте Linux, Rust 1.88 или новее, Cargo, rustfmt, Clippy, GCC, jq, curl, iproute2, nftables, util-linux, dpkg-dev, Node.js и npm. Сборка пакета также требует desktop-file-utils. Для демотестов нужен хотя бы один активный интерфейс кроме lo. Используйте обычного пользователя, не root.
+Используйте Linux, Rust 1.88 или новее, Cargo, rustfmt, Clippy, GCC, jq, curl, openssl, iproute2, nftables, util-linux, dpkg-dev, Node.js и npm. Сборка пакета также требует desktop-file-utils. Для демотестов нужен хотя бы один активный интерфейс кроме lo. Используйте обычного пользователя, не root.
 
 ```bash
 npm install --prefix target/ui --no-save --ignore-scripts jsdom@26.1.0
@@ -14,3 +14,7 @@ bash tests/check.sh
 Предпочтительна установка из DEB. Для новой ручной установки CLI из исходников выполните `cargo build --locked --release --no-default-features`, затем `sudo env SPLITTUN_VARIANT=cli bash install.sh target/release/splittun`. Не совмещайте ручную установку с пакетной.
 
 Для изменения маршрутизации приложите тест на штатный путь, отказ и восстановление. Для изменения интерфейса проверьте различие между черновиком и действующей конфигурацией. Не включайте в изменения реальные сетевые адреса, ключи, локальные настройки или собранные пакеты. Изменения принимаются на условиях Apache-2.0.
+
+## GitHub Actions
+
+SplitTun CI проверяет обе редакции при push и pull request и хранит пакеты 14 дней. После успешного CI на main запустите SplitTun CD вручную для проверки и получения архива release без публикации. Публикация происходит при отправке тега vX.Y.Z, совпадающего с debian/changelog. Для этого коммита уже должен быть успешный CI на main. Повторно сборка не запускается.

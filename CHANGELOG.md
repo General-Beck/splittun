@@ -2,6 +2,12 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## 0.10.0
+
+- Both packages now include TUI and Web. The CLI edition still omits the tray and graphical dependencies.
+- Added opt-in, device-bound HTTPS listeners, access-key sign-in, temporary certificates and custom PEM support. Loopback remains the default.
+- GitHub Actions builds six packages. Version tags publish artifacts only after successful CI on that commit.
+
 ## 0.9.0
 
 - Apache-2.0 for SplitTun. English and Russian CLI, daemon diagnostics, Web, tray, TUI and documentation. Use `--lang en` or `--lang ru`. Restart an older daemon after updating.

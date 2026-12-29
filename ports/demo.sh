@@ -14,8 +14,10 @@ chmod +x "$t/run"
 export HOME=$t XDG_DATA_HOME=$t/data XDG_CONFIG_HOME=$t/config
 if [[ $(dpkg-deb -f "$pkg" Package) == splittun-cli ]]; then
     bash tests/cli.sh "$t/run"
+    bash tests/demo.sh "$t/run" cli
 else
     bash tests/demo.sh "$t/run"
 fi
+bash tests/https.sh "$t/run"
 bash ports/profiles.sh "$t/run"
 bash ports/status-limit.sh "$t/run"

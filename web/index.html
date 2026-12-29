@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="{{LANG}}">
+<html lang="{{LANG}}" data-edition="{{EDITION}}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12,7 +12,8 @@
     <div class="frame bar">
       <a class="brand" href="/" aria-label="SplitTun"><span class="logo">ST</span><strong>Split<span>Tun</span></strong></a>
       <div class="bar-right">
-        <span class="local">127.0.0.1 · UNIX IPC</span><span class="pill" id="status" data-en="Connecting">Подключение</span>
+        <span class="local" id="endpoint"></span><span class="pill" id="status" data-en="Connecting">Подключение</span>
+        <button id="logout" hidden data-en="Sign out">Выйти</button>
         <select id="language" aria-label="Язык" title="Язык">
           <option value="ru" lang="ru">RU</option><option value="en" lang="en">EN</option>
         </select>
@@ -20,6 +21,15 @@
       </div>
     </div>
   </header>
+  <form id="access" class="panel" hidden autocomplete="off">
+    <p class="eyebrow">SPLITTUN / WEB</p>
+    <h2 data-en="Sign in to SplitTun">Вход в SplitTun</h2>
+    <p class="annotation" data-en="Enter the key from the server terminal or key file. For a temporary certificate, verify its SHA-256 fingerprint first.">Введите ключ из терминала сервера или файла. Для временного сертификата сначала сверьте отпечаток SHA-256.</p>
+    <label for="access-key" data-en="Access key">Ключ доступа</label>
+    <input id="access-key" type="password" required maxlength="64" pattern="[0-9a-fA-F]{64}" autocomplete="off" spellcheck="false">
+    <p id="access-error" role="alert"></p>
+    <button type="submit" class="primary" data-en="Sign in">Войти</button>
+  </form>
   <main class="frame">
     <section class="intro">
       <div><p class="eyebrow">LINUX / POLICY ROUTING</p><h1><span data-en="Split">Раздельная</span><br><span data-en="tunneling">маршрутизация</span></h1>
@@ -27,7 +37,7 @@
       <button id="new" class="primary" data-control disabled data-en="+ New rule">+ Новое правило</button>
     </section>
     <div id="notice" role="status" aria-live="polite" class="notice" hidden></div>
-    <section class="panel app-panel" aria-labelledby="login-title">
+    <section class="panel app-panel" id="login-panel" aria-labelledby="login-title">
       <div class="panel-head login-head">
         <div><p class="eyebrow" data-en="SIGN-IN">ВХОД В СИСТЕМУ</p><h2 id="login-title" data-en="Startup apps">Автозапуск приложений</h2></div>
         <label class="tray-toggle"><input id="tray-login" type="checkbox" disabled> <span data-en="Start SplitTun at sign-in">Запускать SplitTun при входе</span></label>

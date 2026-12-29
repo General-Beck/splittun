@@ -181,7 +181,6 @@ pub fn set_gateway(
     }
 }
 
-#[cfg(feature = "desktop")]
 pub fn save(path: &Path, revision: u64, config: Config) -> Result<Status> {
     match rpc(path, Request::Save { revision, config })? {
         Response::Status(s) => Ok(s),

@@ -7,9 +7,12 @@ on:
 
 permissions:
   contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  linux:
+  test:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -19,18 +22,74 @@ jobs:
       - name: Install test tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends jq iproute2 nftables curl util-linux dpkg-dev desktop-file-utils
+          sudo apt-get install -y --no-install-recommends jq iproute2 nftables curl util-linux dpkg-dev desktop-file-utils openssl
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
           npm install --prefix target/ui --no-save --ignore-scripts --no-audit --no-fund jsdom@26.1.0
-      - name: Rust, CLI, Web, TUI and demo tests
-        env:
-          NODE_PATH: ${{ github.workspace }}/target/ui/node_modules
+      - name: Rust, Clippy, CLI, TUI, Web, HTTPS, RU/EN and demo tests
         run: bash tests/check.sh
-      - name: Package both amd64 editions without installing the service
+
+  packages:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64, riscv64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      ARCH: ${{ matrix.arch }}
+      STRICT: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare toolchain and verified Ubuntu sysroot
         run: |
-          bash build-deb.sh dist desktop
-          bash build-deb.sh dist cli
-          (cd dist && sha256sum -c *.deb.sha256)
-          for f in dist/*_amd64.deb; do dpkg-deb --info "$f"; done
-          bash tests/packages.sh dist amd64
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends jq iproute2 nftables curl util-linux dpkg-dev desktop-file-utils openssl ubuntu-keyring xz-utils
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          if [[ $ARCH != amd64 ]]; then
+            sudo apt-get install -y --no-install-recommends clang llvm qemu-user
+            case "$ARCH" in
+              arm64) rustup target add aarch64-unknown-linux-gnu ;;
+              riscv64) rustup target add riscv64gc-unknown-linux-gnu ;;
+            esac
+            bash ports/prepare.sh "$ARCH"
+          fi
+      - name: Build both editions and test the release binaries
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          version=$(dpkg-parsechangelog -SVersion)
+          for edition in cli desktop; do
+            pkg=splittun
+            if [[ $edition == cli ]]; then pkg=splittun-cli; fi
+            deb="dist/${pkg}_${version}_$ARCH.deb"
+            if [[ $ARCH == amd64 ]]; then
+              bash build-deb.sh dist "$edition"
+              dpkg-deb -x "$deb" target/verify-"$edition"
+              bin="target/verify-$edition/usr/bin/splittun"
+              if [[ $edition == cli ]]; then bash tests/cli.sh "$bin"; fi
+              bash tests/demo.sh "$bin" "$edition"
+              bash tests/https.sh "$bin"
+            else
+              bash ports/build.sh "$ARCH" dist "$edition"
+              bash ports/prepare.sh "$ARCH" "$deb"
+              bash ports/demo.sh "$deb"
+            fi
+          done
+          bash tests/packages.sh dist "$ARCH"
+          cd dist
+          sha256sum -c *.deb.sha256
+          sha256sum *.deb *.tar.gz > "SHA256SUMS-$ARCH"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ubuntu-${{ matrix.arch }}
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
+            dist/SHA256SUMS-*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

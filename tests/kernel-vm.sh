@@ -46,6 +46,31 @@ start_daemon() {
 }
 start_daemon
 
+# Only the native guest contains util-linux setpriv. No external NIC or shared filesystem.
+if [[ -x /usr/bin/setpriv ]]; then
+    install -d -m 700 -o 65534 -g 65534 /tmp/operator
+    busybox chown 65534:65534 "$SPLITTUN_SOCKET"
+    setpriv --reuid=65534 --regid=65534 --clear-groups splittun web --interface wan0 --ipv6 \
+        --key-file /tmp/operator/key >/tmp/listener.log 2>&1 &
+    webpid=$!
+    for _ in {1..100}; do grep -q 'SplitTun HTTPS' /tmp/listener.log && break; sleep .1; done
+    if ! grep -q 'SplitTun HTTPS' /tmp/listener.log; then cat /tmp/listener.log; exit 1; fi
+    url=https://10.51.0.1:9177
+    # The VM has no trust store. Use the ephemeral certificate only inside this guest.
+    remote() { ip netns exec "$1" curl -ksS --noproxy '*' --max-time 4 "${@:2}"; }
+    [[ $(remote lan -o /dev/null -w '%{http_code}' "$url/api" -d '{"op":"status"}' -H "Origin: $url") == 403 ]]
+    printf 'Authorization: Bearer %s\n' "$(cat /tmp/operator/key)" >/tmp/operator/auth
+    remote lan -f "$url/api" -H "Origin: $url" -H @/tmp/operator/auth -d '{"op":"status"}' | grep '"type":"status"' >/dev/null
+    remote lan -f 'https://[2001:db8:51::1]:9177/' | grep 'SplitTun' >/dev/null
+    if remote vpn -f https://10.52.0.1:9177/ >/dev/null 2>&1; then exit 1; fi
+    ip -n vpn route add 10.51.0.1/32 via 10.52.0.1
+    if remote vpn -f "$url/" >/dev/null 2>&1; then exit 1; fi
+    ip -n vpn route del 10.51.0.1/32
+    kill "$webpid"; wait "$webpid" || :
+    busybox chown 0:0 "$SPLITTUN_SOCKET"
+    echo 'PASS: remote HTTPS with a key via chosen IPv4 and IPv6 interface; other ingress excluded'
+fi
+
 fetch() { curl --noproxy '*' -fsS --max-time 3 "http://$1:8088/"; }
 [[ $(fetch 198.51.100.10) == lan ]]
 [[ $(fetch '[2001:db8:ffff::10]') == lan ]]

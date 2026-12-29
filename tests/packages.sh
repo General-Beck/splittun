@@ -17,7 +17,8 @@ for pkg in splittun splittun-cli; do
     if [[ $pkg == splittun-cli ]]; then
         [[ -z $(dpkg-deb -f "$deb" Recommends) && ! -e $t/$pkg/usr/share/applications && ! -e $t/$pkg/usr/share/icons ]]
         if dpkg-deb -f "$deb" Depends | grep -E 'gtk|xdg-utils|libnotify|python|gdkpixbuf|dbus-user-session'; then exit 1; fi
-        if grep -Eq '^==== (ksni|zbus|axum|tokio|crossterm) ' "$t/$pkg/usr/share/doc/$pkg/copyright"; then exit 1; fi
+        if grep -Eq '^==== (ksni|zbus) ' "$t/$pkg/usr/share/doc/$pkg/copyright"; then exit 1; fi
+        for dep in axum tokio crossterm tokio-rustls; do grep -q "^==== $dep " "$t/$pkg/usr/share/doc/$pkg/copyright"; done
     else
         [[ -e $t/$pkg/usr/share/applications/splittun.desktop ]]
     fi

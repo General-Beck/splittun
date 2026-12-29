@@ -25,7 +25,7 @@ Architecture: amd64 arm64 riscv64
 Conflicts: splittun
 Replaces: splittun
 Depends: ${shlibs:Depends}, systemd (>= 252), iproute2, nftables, passwd, util-linux, coreutils, bash
-Description: Split routing for Linux servers and command-line users
- Headless SplitTun daemon, CLI and systemd units. No tray, web server,
- terminal UI, graphical launcher, icon helper or desktop recommendations.
+Description: Split routing for Linux servers with CLI, TUI and Web
+ SplitTun daemon, CLI, terminal UI, Web UI and systemd units. No tray,
+ graphical launcher, icon helper or desktop recommendations.
  Run splittun-setup as administrator to activate the service.

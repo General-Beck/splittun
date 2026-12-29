@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smoke tests for a daemon and CLI without any desktop/web component.
+# Smoke tests for a daemon and interactive clients without any desktop component.
 set -euo pipefail
 bin=$(realpath "${1:?path to CLI binary or runner}")
 t=$(mktemp -d)
@@ -9,7 +9,8 @@ export SPLITTUN_SOCKET="$t/demo.sock" HOME="$t" XDG_DATA_HOME="$t/share" XDG_CON
 unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
 "$bin" --lang en --help >"$t/help"
 grep -q 'Show interfaces' "$t/help"
-for op in tray web tui autostart app-autostart; do
+for op in web tui; do "$bin" "$op" --help >/dev/null; done
+for op in tray autostart app-autostart; do
     if "$bin" "$op" --help >/dev/null 2>&1; then echo "Unexpected desktop command: $op"; exit 1; fi
 done
 "$bin" --lang ru about | grep 'Маршрутизация' >/dev/null
@@ -27,4 +28,4 @@ done
 "$bin" --lang en preview | grep '192.0.2.0/24' >/dev/null
 "$bin" --lang en apply --revision 1 | jq -e '.active.rules[0].name=="Office / Дом"' >/dev/null
 "$bin" --lang ru disable | jq -e '.active==null and .cleanup_pending==false' >/dev/null
-echo 'PASS: CLI-only build, no display or tray, RU/EN on one daemon, draft preserved'
+echo 'PASS: CLI, TUI and Web, no display or tray, RU/EN on one daemon, draft preserved'

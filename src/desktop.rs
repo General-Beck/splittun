@@ -1,6 +1,5 @@
 use crate::{app_names, model::*, prepare, service, user_command};
 use anyhow::{Context, Result, bail, ensure};
-#[cfg(feature = "desktop")]
 use serde::Deserialize;
 use serde::Serialize;
 use std::{
@@ -70,17 +69,20 @@ pub enum Target<'a> {
     Group(&'a str),
 }
 
-#[cfg(feature = "desktop")]
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DesktopRequest {
     List,
+    #[cfg(feature = "desktop")]
     Icons,
+    #[cfg(feature = "desktop")]
     Startup,
+    #[cfg(feature = "desktop")]
     SetStartup {
         id: String,
         enabled: bool,
     },
+    #[cfg(feature = "desktop")]
     SetTrayStartup {
         enabled: bool,
     },
@@ -102,12 +104,13 @@ pub enum DesktopRequest {
     },
 }
 
-#[cfg(feature = "desktop")]
 #[derive(Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum DesktopResponse {
     Apps(Vec<Item>),
+    #[cfg(feature = "desktop")]
     Icons(BTreeMap<String, Vec<u8>>),
+    #[cfg(feature = "desktop")]
     Startup(crate::login::Settings),
     Status(Status),
     Launched,
@@ -864,7 +867,6 @@ fn waiting() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
 /// Starts the application now, or in the background once its current copy is closed.
 /// Returns true when it has to wait. Browsers showing the Web UI need exactly this.
 /// `report` receives an error that happens after the function has returned.
-#[cfg(feature = "desktop")]
 pub fn launch_when_closed(socket: &Path, id: &str, report: fn(&str)) -> Result<bool> {
     let outside = catalog()
         .remove(id)
@@ -897,7 +899,6 @@ pub struct Started {
 }
 
 /// Starts every application of an applied group that is not running in SplitTun yet.
-#[cfg(feature = "desktop")]
 pub fn launch_group(socket: &Path, group: &str, report: fn(&str)) -> Result<Started> {
     launch_group_inner(socket, group, Some(report))
 }
@@ -1495,23 +1496,25 @@ fn start_pinned(entry: &Entry, args: &[String], name: &str, expected: &str) -> R
     verify_group(&entry.name, expected, &anchor, main)
 }
 
-#[cfg(feature = "desktop")]
 pub fn log(text: &str) {
     eprintln!("{text}");
 }
 
-#[cfg(feature = "desktop")]
 pub fn handle(socket: &Path, req: DesktopRequest) -> Result<DesktopResponse> {
     Ok(match req {
         DesktopRequest::List => DesktopResponse::Apps(list(&service::status(socket)?)),
+        #[cfg(feature = "desktop")]
         DesktopRequest::Icons => {
             DesktopResponse::Icons(crate::icons::load(&list(&service::status(socket)?)))
         }
+        #[cfg(feature = "desktop")]
         DesktopRequest::Startup => DesktopResponse::Startup(crate::login::settings()?),
+        #[cfg(feature = "desktop")]
         DesktopRequest::SetStartup { id, enabled } => {
             crate::login::set(socket, &[id], enabled)?;
             DesktopResponse::Startup(crate::login::settings()?)
         }
+        #[cfg(feature = "desktop")]
         DesktopRequest::SetTrayStartup { enabled } => {
             ensure!(
                 service::status(socket)?.mode == "live",

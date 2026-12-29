@@ -167,7 +167,6 @@ pub enum Kind {
     App,
 }
 
-#[cfg(feature = "desktop")]
 impl Kind {
     pub fn label(self) -> &'static str {
         match self {

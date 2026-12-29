@@ -101,6 +101,8 @@ if "$binary" group-add 'Нет такой' splittun-test-a.desktop 2>/dev/null; 
 "$binary" group-delete 'Группа A' >/dev/null
 "$binary" config | jq -e '(has("groups")|not) and ([.rules[]|select(.group)]|length)==0' >/dev/null
 desktop "$(jq -nc --argjson r "$("$binary" status | jq .revision)" '{op:"assign",ids:["splittun-test-a.desktop","splittun-test-b.desktop"],interface:null,revision:$r}')" >/dev/null
+grep -Fq "data-edition=\"${2:-desktop}\"" "$tmp/index.html"
+if [[ ${2:-desktop} == desktop ]]; then
 [[ $(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Origin: $base" -d '"guess"' "$base/api/login") == 403 ]]
 XDG_CONFIG_HOME="$tmp/cfg" "$binary" autostart on
 grep -q 'tray --background --login' "$tmp/cfg/autostart/splittun-tray.desktop"
@@ -109,6 +111,13 @@ desktop '{"op":"startup"}' | jq -e '.data.tray and .data.apps==[]' >/dev/null
 XDG_CONFIG_HOME="$tmp/cfg" "$binary" autostart off
 [[ ! -e $tmp/cfg/autostart/splittun-tray.desktop ]]
 printf '%s\n' 'PASS: groups define their applications; autostart is optional; unknown login codes are rejected'
+else
+    [[ $(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Origin: $base" -d '"guess"' "$base/api/login") == 404 ]]
+    for op in startup icons; do
+        [[ $(curl -sS -o /dev/null -w '%{http_code}' "$desktop_api" "${auth[@]}" -d "{\"op\":\"$op\"}") == 400 ]]
+    done
+    echo 'PASS: CLI edition has Web without tray startup, tray login or icons'
+fi
 
 gw=$(jq -nc --arg dev "$iface" '{($dev):"203.0.113.7"}')
 config=$("$binary" config)
