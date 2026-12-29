@@ -1,0 +1,79 @@
+#!/bin/bash
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+say() {
+    case "${SPLITTUN_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}}" in
+        ru*) echo "${2:-$1}" ;; *) echo "$1" ;;
+    esac
+}
+fail() { say "$@" >&2; exit 1; }
+migrate=no
+if [[ ${1-} == --migrate ]]; then migrate=yes; shift; fi
+[[ $# == 1 && $1 != -* && -n $1 ]] || fail 'sudo /usr/sbin/splittun-setup [--migrate] "$USER"'
+[[ $EUID == 0 ]] || fail 'Administrator privileges required.' 'Нужны права администратора.'
+account=$1
+uid=$(id -u -- "$account") || fail 'User not found.' 'Пользователь не найден.'
+[[ $uid -gt 0 && $(id -nu -- "$uid") == "$account" ]] || fail 'Specify a regular user, not root.' 'Укажите имя обычного пользователя, не root.'
+[[ -d /run/systemd/system && -f /sys/fs/cgroup/cgroup.controllers ]] || fail 'Requires systemd and cgroup v2.' 'Требуются systemd и cgroup v2.'
+getent group splittun >/dev/null || fail 'Install splittun or splittun-cli first.' 'Установите пакет splittun.'
+legacy=(/usr/local/bin/splittun /etc/systemd/system/splittun.service /etc/systemd/system/splittun.socket /usr/local/share/applications/splittun.desktop /usr/local/share/icons/hicolor/scalable/apps/splittun.svg)
+units=(splittun.socket splittun.service)
+if [[ $migrate == yes ]]; then
+    [[ -f /usr/share/applications/splittun.desktop ]] || fail 'Automatic migration requires desktop packages.' 'Автоматический перенос требует настольной версии.'
+    for f in "${legacy[@]}"; do
+        [[ -f $f && ! -L $f ]] || fail "Manual installation incomplete or modified: $f" "Ручная установка неполна или изменена: $f"
+    done
+    cmp -s "${legacy[0]}" /usr/bin/splittun || fail 'Different binary; automatic migration cancelled.' 'Старая сборка отличается. Автоматический перенос отменён.'
+    cmp -s "${legacy[2]}" /usr/lib/systemd/system/splittun.socket || fail 'Local socket has been modified.' 'Изменён локальный сокет.'
+    cmp -s "${legacy[4]}" /usr/share/icons/hicolor/scalable/apps/splittun.svg || fail 'Local icon has been modified.' 'Изменён локальный значок.'
+    for doc in /usr/lib/systemd/system/splittun.service /usr/share/applications/splittun.desktop; do
+        if [[ $doc == *.service ]]; then old=${legacy[1]}; else old=${legacy[3]}; fi
+        sed 's|/usr/bin/splittun|/usr/local/bin/splittun|g' "$doc" | cmp -s - "$old" || fail "Local file has been modified: $old" "Локальный файл изменён: $old"
+    done
+    for unit in "${units[@]}"; do
+        systemctl is-enabled --quiet "$unit" || fail "Unit $unit is not enabled. Migrate manually." "Не включена служба $unit. Требуется ручной перенос."
+    done
+    mkdir -p -m0700 /var/lib/splittun
+    backup=$(mktemp -d /var/lib/splittun/manual-XXXXXXXX)
+    cp -a --parents "${legacy[@]}" "$backup/"
+    if [[ -f /var/lib/splittun/state.json ]]; then cp -p /var/lib/splittun/state.json "$backup/"; fi
+    say "Manual installation backup: $backup" "Копия файлов ручной установки: $backup"
+    restore() {
+        trap - ERR
+        set +e
+        for f in "${legacy[@]}"; do cp -p "$backup$f" "$f"; done
+        systemctl daemon-reload
+        systemctl reenable "${units[@]}"
+        say 'Migration failed. Restored manual files.' 'Перенос не завершён. Возвращены файлы ручной установки.' >&2
+        exit 1
+    }
+    trap restore ERR
+    # Keep the original process, socket and current policy alive. The
+    # executable has been checked byte for byte against the package.
+    systemctl disable "${units[@]}"
+    rm -- "${legacy[@]}"
+else
+    for f in "${legacy[@]}"; do
+        if [[ -e $f || -L $f ]]; then fail 'Manual installation detected. Review the migration instructions first.' 'Найдена ручная установка. Проверьте инструкцию для --migrate.'; fi
+    done
+fi
+systemctl daemon-reload
+systemctl enable --now "${units[@]}"
+systemctl is-active --quiet splittun.socket
+systemctl is-active --quiet splittun.service
+trap - ERR
+if ! id -nG -- "$account" | tr ' ' '\n' | grep -Fxq splittun; then
+    usermod -aG splittun "$account"
+fi
+if [[ $migrate == yes ]]; then
+    # Rewrite only a previously enabled, stock login entry, as its owner.
+    runuser -u "$account" -- /bin/sh -c '
+        f="$HOME/.config/autostart/splittun-tray.desktop"
+        if [ -f "$f" ] && [ ! -L "$f" ] &&
+           grep -Fxq "Exec=\"/usr/local/bin/splittun\" tray --background --login" "$f" &&
+           ! grep -Eq "^(Hidden=true|X-GNOME-Autostart-enabled=false)" "$f"; then
+            /usr/bin/splittun autostart on
+        fi'
+fi
+say "Ready: $account. Sign out, sign in and run splittun status." "Готово. Пользователь: $account. Выйдите из сеанса, войдите снова и выполните splittun status."

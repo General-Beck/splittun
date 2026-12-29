@@ -1,0 +1,732 @@
+use anyhow::{Context, Result, bail, ensure};
+use ipnet::{IpNet, Ipv4Net};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::Ipv4Addr,
+};
+
+pub const SOCKET: &str = "/run/splittun.sock";
+pub const MAX_REQUEST: u64 = 256 * 1024;
+pub const MAX_DIRECT: usize = 12;
+pub const MAX_RULES: usize = 64;
+pub const MAX_GROUPS: usize = 16;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub rules: Vec<Rule>,
+    /// IPv4 default gateway per interface, used only in SplitTun's own tables.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gateways: BTreeMap<String, Ipv4Addr>,
+    /// Named network targets shared by several applications.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Group>,
+}
+
+/// Its interface and networks replace those of every rule that refers to the group.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Group {
+    pub name: String,
+    pub interface: String,
+    /// Read 0.7 files without forwarding any legacy browser overrides.
+    #[serde(default, skip_serializing)]
+    pub local_dns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub direct: Vec<Direct>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    pub name: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    pub kind: Kind,
+    pub value: String,
+    pub interface: String,
+    /// Networks the application reaches through other interfaces, bypassing `interface`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub direct: Vec<Direct>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Direct {
+    /// Absence means follow local prefixes on this interface, never its default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<IpNet>,
+    pub interface: String,
+}
+
+impl std::fmt::Display for Direct {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(net) = self.network {
+            write!(f, "{net}@")?;
+        }
+        write!(f, "{}", self.interface)
+    }
+}
+
+impl std::str::FromStr for Direct {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        let Some((network, interface)) = s.trim().split_once('@') else {
+            let d = Self::auto(s.trim());
+            d.check()?;
+            return Ok(d);
+        };
+        let direct = Self {
+            network: Some(
+                network
+                    .parse::<IpNet>()
+                    .map_err(|_| {
+                        anyhow::anyhow!(tfmt!(
+                            "Нужна сеть в CIDR: {network}",
+                            "Expected a network in CIDR notation: {network}"
+                        ))
+                    })?
+                    .trunc(),
+            ),
+            interface: interface.to_owned(),
+        };
+        direct.check()?;
+        Ok(direct)
+    }
+}
+
+impl Direct {
+    pub fn auto(dev: &str) -> Self {
+        Self {
+            interface: dev.to_owned(),
+            network: None,
+        }
+    }
+    pub fn label(&self) -> String {
+        match self.network {
+            Some(_) => self.to_string(),
+            None => network_name(&self.interface),
+        }
+    }
+    fn check(&self) -> Result<()> {
+        ensure!(
+            ifname(&self.interface),
+            tfmt!(
+                "Недопустимый интерфейс: {:?}",
+                "Invalid interface: {:?}",
+                self.interface
+            )
+        );
+        if let Some(network) = self.network {
+            ensure!(
+                network.prefix_len() > 0,
+                tfmt!(
+                    "Сеть {network} охватывает весь интернет: назначьте приложению сам интерфейс",
+                    "Network {network} covers the entire internet. Assign the interface itself to the application."
+                )
+            );
+        }
+        Ok(())
+    }
+}
+
+pub fn network_name(dev: &str) -> String {
+    let lower = dev.to_ascii_lowercase();
+    let names = [
+        ("amnezia", "Amnezia"),
+        ("awg", "Amnezia"),
+        ("zt", "ZeroTier"),
+        ("podman", "Podman"),
+        ("docker", "Docker"),
+        ("virbr", "KVM"),
+        ("wg", "WireGuard"),
+        ("wl", "Wi-Fi"),
+        ("en", "LAN"),
+        ("eth", "LAN"),
+        ("tun", "VPN"),
+        ("tailscale", "Tailscale"),
+    ];
+    names
+        .iter()
+        .find(|(prefix, _)| lower.starts_with(prefix))
+        .map_or_else(|| dev.to_owned(), |(_, title)| format!("{title} · {dev}"))
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Network,
+    Domain,
+    App,
+}
+
+#[cfg(feature = "desktop")]
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Network => tr!("Сеть", "Network"),
+            Self::Domain => tr!("Домен", "Domain"),
+            Self::App => tr!("Приложение", "Application"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Interface {
+    pub name: String,
+    pub kind: String,
+    pub up: bool,
+    pub ipv4: Vec<String>,
+    pub ipv6: Vec<String>,
+    pub default4: bool,
+    pub default6: bool,
+}
+
+impl Interface {
+    /// Source address of the subnet in which `gateway` is directly reachable.
+    pub fn on_link(&self, gateway: Ipv4Addr) -> Option<Ipv4Addr> {
+        // An address assigned later may also be a host in an earlier prefix.
+        let mut networks = self.ipv4.iter().filter_map(|s| s.parse::<Ipv4Net>().ok());
+        if networks.clone().any(|net| net.addr() == gateway) {
+            return None;
+        }
+        networks.find_map(|net| {
+            (net.prefix_len() <= 30
+                && net.contains(&gateway)
+                && ![net.network(), net.broadcast()].contains(&gateway))
+            .then(|| net.addr())
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Origin {
+    /// Default route published by the ZeroTier network controller.
+    Zerotier,
+    /// Gateway of an existing system route on the interface.
+    Route,
+    Neighbor,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gateway {
+    pub address: Ipv4Addr,
+    pub origin: Origin,
+    pub online: bool,
+}
+
+impl Gateway {
+    pub fn label(&self) -> String {
+        let origin = match self.origin {
+            Origin::Zerotier => tr!("шлюз сети ZeroTier, ", "ZeroTier network gateway, "),
+            Origin::Route => tr!("шлюз системного маршрута, ", "system route gateway, "),
+            Origin::Neighbor => "",
+        };
+        let state = if self.online {
+            tr!("на связи", "online")
+        } else {
+            tr!("сейчас не подтверждён", "not currently confirmed")
+        };
+        format!("{} · {origin}{state}", self.address)
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct StateFile {
+    pub revision: u64,
+    pub draft: Config,
+    pub active: Option<Config>,
+    /// Disable was requested, but removal from both kernel banks is unconfirmed.
+    #[serde(default)]
+    pub cleanup_pending: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Status {
+    #[serde(flatten)]
+    pub state: StateFile,
+    pub interfaces: Vec<Interface>,
+    pub mode: String,
+    pub installed: bool,
+    pub warnings: Vec<String>,
+    /// Local networks known from the system routes, offered as direct destinations.
+    #[serde(default)]
+    pub networks: Vec<Direct>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    Status,
+    Preview,
+    Save { revision: u64, config: Config },
+    Apply { revision: u64 },
+    Disable,
+    Refresh,
+    Ready { path: String },
+    Gateways { interface: String },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
+pub enum Response {
+    Status(Status),
+    Preview { text: String, warnings: Vec<String> },
+    Ready,
+    Gateways(Vec<Gateway>),
+    Error(String),
+}
+
+pub fn atom(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+}
+
+pub fn ifname(s: &str) -> bool {
+    atom(s) && s.len() <= 15 && !matches!(s, "." | ".." | "lo")
+}
+
+pub fn cgroup(s: &str) -> bool {
+    s.starts_with('/')
+        && s.len() <= 512
+        && s.split('/').skip(1).all(|p| {
+            !p.is_empty()
+                && !matches!(p, "." | "..")
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-@".contains(&b))
+        })
+        && s.split('/').count() <= 17
+}
+
+pub fn domain(s: &str) -> bool {
+    s.len() <= 253
+        && s.contains('.')
+        && s.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric)
+        && s.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+        && s.rsplit('.')
+            .next()
+            .is_some_and(|x| x.bytes().any(|b| b.is_ascii_alphabetic()))
+}
+
+fn printable(s: &str, limit: usize) -> bool {
+    !s.is_empty()
+        && s.chars().count() <= limit
+        && !s.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+}
+
+fn normalize_direct(owner: &str, direct: &mut Vec<Direct>) -> Result<()> {
+    ensure!(
+        direct.len() <= MAX_DIRECT,
+        tfmt!(
+            "{owner}: не более {MAX_DIRECT} дополнительных сетей",
+            "{owner}: at most {MAX_DIRECT} additional networks are allowed"
+        )
+    );
+    for d in direct.iter_mut() {
+        d.network = d.network.map(|net| net.trunc());
+        d.check()?;
+    }
+    direct.sort();
+    direct.dedup();
+    for pair in direct.windows(2) {
+        if let Some(net) = pair[0].network {
+            ensure!(
+                Some(net) != pair[1].network,
+                tfmt!(
+                    "{owner}: сеть {net} указана для двух интерфейсов",
+                    "{owner}: network {net} is assigned to two interfaces"
+                )
+            );
+        }
+    }
+    Ok(())
+}
+
+impl Config {
+    /// Replaces a group with the same name or adds a new one.
+    pub fn put_group(&mut self, group: Group) {
+        match self.groups.iter_mut().find(|g| g.name == group.name) {
+            Some(old) => *old = group,
+            None => self.groups.push(group),
+        }
+    }
+    /// Applications of a removed group keep their interface and networks.
+    pub fn remove_group(&mut self, name: &str) -> Result<()> {
+        let before = self.groups.len();
+        self.groups.retain(|g| g.name != name);
+        ensure!(
+            self.groups.len() < before,
+            tfmt!("Группа не найдена: {name}", "Group not found: {name}")
+        );
+        for r in &mut self.rules {
+            if r.group.as_deref() == Some(name) {
+                r.group = None;
+            }
+        }
+        Ok(())
+    }
+    /// True when both describe the same traffic; groups without applications do not matter.
+    pub fn same_traffic(&self, other: &Self) -> bool {
+        self.rules == other.rules && self.gateways == other.gateways
+    }
+    fn sync_groups(&mut self) -> Result<()> {
+        ensure!(
+            self.groups.len() <= MAX_GROUPS,
+            tfmt!(
+                "Не более {MAX_GROUPS} групп",
+                "At most {MAX_GROUPS} groups are allowed"
+            )
+        );
+        let mut names = BTreeSet::new();
+        for g in &mut self.groups {
+            g.name = g.name.trim().to_owned();
+            ensure!(
+                printable(&g.name, 40),
+                tr!(
+                    "Имя группы должно содержать от 1 до 40 печатных символов",
+                    "Group names must contain 1 to 40 printable characters"
+                )
+            );
+            ensure!(
+                names.insert(g.name.clone()),
+                tfmt!("Повторяется группа: {}", "Duplicate group: {}", g.name)
+            );
+            ensure!(
+                ifname(&g.interface),
+                tfmt!(
+                    "Недопустимый интерфейс: {:?}",
+                    "Invalid interface: {:?}",
+                    g.interface
+                )
+            );
+            normalize_direct(&g.name, &mut g.direct)?;
+            g.local_dns.clear();
+            g.direct
+                .retain(|d| d.interface != g.interface || d.network.is_some());
+        }
+        for r in &mut self.rules {
+            let Some(name) = &r.group else { continue };
+            ensure!(
+                r.kind == Kind::App,
+                tfmt!(
+                    "{}: в группу входят только приложения",
+                    "{}: only applications can belong to a group",
+                    r.name
+                )
+            );
+            let group = self
+                .groups
+                .iter()
+                .find(|g| &g.name == name)
+                .with_context(|| {
+                    tfmt!(
+                        "{}: нет группы {name}",
+                        "{}: group {name} not found",
+                        r.name
+                    )
+                })?;
+            r.interface = group.interface.clone();
+            r.direct = group.direct.clone();
+        }
+        Ok(())
+    }
+    pub fn normalized(mut self) -> Result<Self> {
+        self.sync_groups()?;
+        ensure!(
+            self.rules.len() <= MAX_RULES,
+            tfmt!(
+                "Не более {MAX_RULES} правил",
+                "At most {MAX_RULES} rules are allowed"
+            )
+        );
+        let mut names = BTreeSet::new();
+        let mut domains = BTreeSet::new();
+        let mut interfaces = BTreeSet::new();
+        for r in &mut self.rules {
+            ensure!(
+                r.direct.is_empty() || r.kind == Kind::App,
+                tfmt!(
+                    "{}: дополнительные сети задаются только для приложений",
+                    "{}: only applications can have additional networks",
+                    r.name
+                )
+            );
+            normalize_direct(&r.name, &mut r.direct)?;
+            r.direct
+                .retain(|d| d.interface != r.interface || d.network.is_some());
+            interfaces.extend(r.direct.iter().map(|d| d.interface.clone()));
+            interfaces.insert(r.interface.clone());
+            r.name = r.name.trim().to_owned();
+            r.value = r.value.trim().to_owned();
+            ensure!(
+                printable(&r.name, 60),
+                tr!(
+                    "Имя правила должно содержать от 1 до 60 печатных символов",
+                    "Rule names must contain 1 to 60 printable characters"
+                )
+            );
+            ensure!(
+                names.insert(r.name.clone()),
+                tfmt!("Повторяется имя: {}", "Duplicate name: {}", r.name)
+            );
+            ensure!(
+                ifname(&r.interface),
+                tfmt!(
+                    "Недопустимый интерфейс: {:?}",
+                    "Invalid interface: {:?}",
+                    r.interface
+                )
+            );
+            match r.kind {
+                Kind::Network => {
+                    let net = r.value.parse::<IpNet>().map_err(|_| {
+                        anyhow::anyhow!(tfmt!(
+                            "Нужна сеть IPv4/IPv6 в CIDR: {}",
+                            "Expected an IPv4 or IPv6 network in CIDR notation: {}",
+                            r.value
+                        ))
+                    })?;
+                    r.value = net.trunc().to_string();
+                }
+                Kind::Domain => {
+                    r.value = r
+                        .value
+                        .strip_suffix('.')
+                        .unwrap_or(&r.value)
+                        .to_ascii_lowercase();
+                    ensure!(
+                        domain(&r.value),
+                        tfmt!(
+                            "Нужен точный домен без URL и маски (IDN в punycode): {}",
+                            "Expected an exact domain name without a URL or wildcard (use Punycode for IDNs): {}",
+                            r.value
+                        )
+                    );
+                    if r.enabled {
+                        domains.insert(r.value.clone());
+                    }
+                }
+                Kind::App => ensure!(
+                    cgroup(&r.value),
+                    tfmt!(
+                        "Нужен абсолютный путь cgroup v2: {:?}",
+                        "Expected an absolute cgroup v2 path: {:?}",
+                        r.value
+                    )
+                ),
+            }
+        }
+        ensure!(
+            interfaces.len() <= MAX_RULES,
+            tfmt!(
+                "Не более {MAX_RULES} разных интерфейсов",
+                "At most {MAX_RULES} distinct interfaces are allowed"
+            )
+        );
+        ensure!(
+            self.gateways.len() <= MAX_RULES,
+            tfmt!(
+                "Не более {MAX_RULES} шлюзов",
+                "At most {MAX_RULES} gateways are allowed"
+            )
+        );
+        for (dev, gateway) in &self.gateways {
+            ensure!(
+                ifname(dev),
+                tfmt!(
+                    "Недопустимый интерфейс: {dev:?}",
+                    "Invalid interface: {dev:?}"
+                )
+            );
+            ensure!(
+                !gateway.is_unspecified()
+                    && !gateway.is_loopback()
+                    && !gateway.is_multicast()
+                    && !gateway.is_broadcast(),
+                tfmt!(
+                    "{dev}: недопустимый адрес шлюза {gateway}",
+                    "{dev}: invalid gateway address {gateway}"
+                )
+            );
+        }
+        if domains.len() > 32 {
+            bail!(tr!(
+                "Не более 32 включённых доменов",
+                "At most 32 domains can be enabled"
+            ));
+        }
+        Ok(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn validates_untrusted_values() {
+        assert!(ifname("awg0"));
+        assert!(!ifname("tun0; flush"));
+        assert!(!ifname("lo"));
+        assert!(domain("xn--e1afmkfd.xn--p1ai"));
+        for bad in [
+            "https://a.org",
+            "*.a.org",
+            "a..org",
+            "127.0.0.1",
+            "a.org/path",
+            "example.org\n",
+        ] {
+            assert!(!domain(bad));
+        }
+        assert!(cgroup(
+            "/user.slice/user-1000.slice/user@1000.service/splittun.slice/splittun-foo.slice"
+        ));
+        assert!(!cgroup("/../foo"));
+        assert!(!cgroup("/"));
+    }
+    #[test]
+    fn canonicalizes() {
+        let cfg = Config {
+            rules: vec![Rule {
+                name: "a".into(),
+                enabled: true,
+                kind: Kind::Network,
+                value: "192.0.2.3/24".into(),
+                interface: "tun0".into(),
+                direct: vec![],
+                group: None,
+            }],
+            gateways: BTreeMap::new(),
+            groups: vec![],
+        };
+        assert_eq!(cfg.normalized().unwrap().rules[0].value, "192.0.2.0/24");
+    }
+    #[test]
+    fn group_defines_its_applications_and_can_be_removed() {
+        let make = |group: &str, kind: &str, value: &str| {
+            serde_json::from_value::<Config>(serde_json::json!({
+                "rules": [{"name": "a", "kind": kind, "value": value, "interface": "old0", "group": group}],
+                "groups": [{"name": " VPN + LAN ", "interface": "awg0",
+                    "direct": [{"network": "192.168.44.9/24", "interface": "eth0"}]}],
+            }))
+            .unwrap()
+            .normalized()
+        };
+        let mut good = make("VPN + LAN", "app", "/a.slice").unwrap();
+        let mut dns = good.clone();
+        dns.groups[0].local_dns = vec!["*.Lab.Example.".into()];
+        let dns = dns.normalized().unwrap();
+        assert!(dns.groups[0].local_dns.is_empty());
+        assert!(!serde_json::to_string(&dns).unwrap().contains("local_dns"));
+        assert!(good.same_traffic(&dns));
+        assert_eq!(good.rules[0].interface, "awg0");
+        assert_eq!(good.rules[0].direct[0].to_string(), "192.168.44.0/24@eth0");
+        assert!(make("другая", "app", "/a.slice").is_err());
+        assert!(make("VPN + LAN", "network", "192.0.2.0/24").is_err());
+        good.put_group(Group {
+            name: "VPN + LAN".into(),
+            interface: "zt0".into(),
+            local_dns: vec![],
+            direct: vec![],
+        });
+        let mut changed = good.normalized().unwrap();
+        assert_eq!(changed.groups.len(), 1);
+        assert_eq!(changed.rules[0].interface, "zt0");
+        assert!(changed.rules[0].direct.is_empty());
+        changed.remove_group("VPN + LAN").unwrap();
+        assert!(changed.remove_group("VPN + LAN").is_err());
+        let last = changed.normalized().unwrap();
+        assert_eq!(
+            (last.rules[0].interface.as_str(), &last.rules[0].group),
+            ("zt0", &None)
+        );
+    }
+    #[test]
+    fn direct_networks_are_canonical_and_only_for_apps() {
+        let make = |kind: &str, value: &str, direct: &[&str]| {
+            let direct: Vec<Direct> = direct.iter().map(|s| s.parse().unwrap()).collect();
+            serde_json::from_value::<Config>(serde_json::json!({"rules": [{
+                "name": "a", "kind": kind, "value": value, "interface": "awg0", "direct": direct
+            }]}))
+            .unwrap()
+            .normalized()
+        };
+        let good = make(
+            "app",
+            "/a.slice",
+            &["192.168.44.7/24@eth0", "192.168.44.0/24@eth0"],
+        );
+        assert_eq!(
+            good.unwrap().rules[0].direct[0].to_string(),
+            "192.168.44.0/24@eth0"
+        );
+        assert!(make("app", "/a.slice", &["10.0.0.0/8@eth0", "10.0.0.0/8@zt0"]).is_err());
+        assert!(make("network", "192.0.2.0/24", &["10.0.0.0/8@eth0"]).is_err());
+        for bad in [
+            "0.0.0.0/0@eth0",
+            "10.0.0.0/8",
+            "10.0.0.0/8@lo",
+            "x@eth0",
+            "::/0@eth0",
+        ] {
+            assert!(bad.parse::<Direct>().is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn gateways_are_optional_validated_and_on_link() {
+        let old: Config = serde_json::from_str(r#"{"rules":[]}"#).unwrap();
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"rules":[]}"#);
+        for bad in ["0.0.0.0", "127.0.0.1", "224.0.0.1", "255.255.255.255"] {
+            let text = format!(r#"{{"rules":[],"gateways":{{"zt0":"{bad}"}}}}"#);
+            let cfg: Config = serde_json::from_str(&text).unwrap();
+            assert!(cfg.normalized().is_err(), "{bad}");
+        }
+        let mut iface = Interface {
+            name: "zt0".into(),
+            kind: "tun".into(),
+            up: true,
+            ipv4: vec!["10.55.0.3/24".into()],
+            ipv6: vec![],
+            default4: false,
+            default6: false,
+        };
+        let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        assert_eq!(iface.on_link(ip("10.55.0.245")), Some(ip("10.55.0.3")));
+        for bad in ["10.55.0.3", "10.55.0.0", "10.55.0.255", "10.55.1.1"] {
+            assert_eq!(iface.on_link(ip(bad)), None, "{bad}");
+        }
+        for (first, second) in [("10.55.0.3", "10.55.0.4"), ("10.55.0.4", "10.55.0.3")] {
+            iface.ipv4 = vec![
+                format!("{first}/24"),
+                format!("{second}/24"),
+                "10.55.0.5/32".into(),
+            ];
+            for local in [first, second, "10.55.0.5"] {
+                assert_eq!(iface.on_link(ip(local)), None, "{local}");
+            }
+            assert_eq!(iface.on_link(ip("10.55.0.245")), Some(ip(first)));
+        }
+        iface.ipv4 = vec!["10.90.0.40/32".into()];
+        assert_eq!(iface.on_link(ip("10.90.0.1")), None);
+    }
+}

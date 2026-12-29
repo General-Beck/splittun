@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+if [ "$1" = configure ]; then
+    if [ -n "${DPKG_ROOT:-}" ]; then
+        if ! grep -q '^splittun:' "$DPKG_ROOT/etc/group"; then
+            groupadd --prefix "$DPKG_ROOT" --system splittun
+        fi
+        exit 0
+    fi
+    if ! getent group splittun >/dev/null; then
+        groupadd --system splittun
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+    fi
+    case "${SPLITTUN_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}}" in
+        ru*) ru=yes ;; *) ru=no ;;
+    esac
+    say() { if [ "$ru" = yes ]; then echo "$2"; else echo "$1"; fi; }
+    if [ -e /usr/local/bin/splittun ] || [ -e /etc/systemd/system/splittun.service ]; then
+        say 'SplitTun: manual installation detected. No manual files were changed.' 'SplitTun: обнаружена ручная установка. Файлы не изменены.'
+    elif [ -z "${2:-}" ]; then
+        say 'SplitTun: run sudo /usr/sbin/splittun-setup "$USER" and sign in again.' 'SplitTun: выполните sudo /usr/sbin/splittun-setup "$USER" и войдите в сеанс заново.'
+    else
+        say 'SplitTun: restart the active daemon and reopen any clients.' 'SplitTun: перезапустите действующую службу и откройте клиенты заново.'
+    fi
+fi

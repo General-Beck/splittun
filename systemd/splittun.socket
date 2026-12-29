@@ -1,0 +1,12 @@
+[Unit]
+Description=SplitTun administrative API socket
+
+[Socket]
+ListenStream=/run/splittun.sock
+SocketUser=root
+SocketGroup=splittun
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

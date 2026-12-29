@@ -1,0 +1,1030 @@
+use crate::{
+    engine::{self, Diagnostic, DnsCache, Kernel, Plan, Snapshot},
+    i18n,
+    model::*,
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{BufRead, BufReader, Read, Write},
+    os::{
+        fd::FromRawFd,
+        unix::{
+            fs::{FileTypeExt, OpenOptionsExt, PermissionsExt},
+            net::{UnixListener, UnixStream},
+        },
+    },
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_FILE: u64 = 1024 * 1024;
+// A compact Status contains a subset of Disk plus a small fixed envelope.
+// Leave a further MiB for network metadata; it is never needed to acknowledge a write.
+const MAX_RESPONSE: u64 = 2 * MAX_FILE;
+const CLIENTS: usize = 16;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Disk {
+    #[serde(flatten)]
+    state: StateFile,
+    #[serde(default)]
+    dns: DnsCache,
+    #[serde(default)]
+    last_networks: engine::NetworkCache,
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(stream: &UnixStream, limit: u64) -> Result<T> {
+    let mut buffer = Vec::new();
+    BufReader::new(stream)
+        .take(limit + 1)
+        .read_until(b'\n', &mut buffer)?;
+    ensure!(
+        buffer.len() as u64 <= limit && buffer.ends_with(b"\n"),
+        tr!(
+            "Превышен размер сообщения или неполное сообщение",
+            "Message is too large or incomplete"
+        )
+    );
+    Ok(serde_json::from_slice(&buffer)?)
+}
+
+fn encode(item: &impl Serialize, limit: u64) -> Result<Vec<u8>> {
+    let mut payload = serde_json::to_vec(item)?;
+    ensure!(
+        (payload.len() as u64) < limit,
+        tr!("Сообщение слишком велико", "Message is too large")
+    );
+    payload.push(b'\n');
+    Ok(payload)
+}
+
+fn reply_bytes(mut reply: Response) -> Result<Vec<u8>> {
+    if let Ok(payload) = encode(&reply, MAX_RESPONSE) {
+        return Ok(payload);
+    }
+    if let Response::Status(status) = &mut reply {
+        status.interfaces.clear();
+        status.networks.clear();
+        status.warnings = vec![
+            tr!("Слишком много сетевых данных или предупреждений. Показано только сохранённое состояние и признак установки.", "Too much network data or too many warnings. Only saved state and installation status are shown.").into(),
+        ];
+    } else {
+        reply = Response::Error(
+            tr!(
+                "Слишком большой или недоступный ответ",
+                "Response is too large or unavailable"
+            )
+            .into(),
+        );
+    }
+    encode(&reply, MAX_RESPONSE)
+}
+
+// Strip only the optional locale before deserializing the original request.
+// Flattening avoids a Value round trip that would silently collapse duplicate keys.
+#[derive(Serialize, Deserialize)]
+struct Envelope {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    locale: Option<String>,
+    #[serde(flatten)]
+    request: Request,
+}
+
+fn exchange<T: serde::de::DeserializeOwned>(path: &Path, req: Request) -> Result<T> {
+    let mut stream = UnixStream::connect(path).with_context(|| {
+        tfmt!(
+            "Нет доступа к {} (проверьте сервис и членство в группе splittun)",
+            "Cannot access {} (check the service and your membership in the splittun group)",
+            path.display()
+        )
+    })?;
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(TIMEOUT))?;
+    let envelope = Envelope {
+        locale: Some(i18n::language().to_owned()),
+        request: req,
+    };
+    stream.write_all(&encode(&envelope, MAX_REQUEST)?)?;
+    read_json(&stream, MAX_RESPONSE)
+}
+
+pub fn rpc(path: &Path, req: Request) -> Result<Response> {
+    match exchange(path, req)? {
+        // A strict older daemon may not understand locale. Never replay a write.
+        Response::Error(e) if e.starts_with("unknown field `locale`") => bail!(tr!(
+            "Служба не поддерживает выбор языка. Обновите и перезапустите службу SplitTun.",
+            "The daemon does not support language selection. Update and restart the SplitTun service."
+        )),
+        Response::Error(e) => bail!("{e}"),
+        result => Ok(result),
+    }
+}
+
+// The package guard must distinguish a positive acknowledgement from the
+// serde default used for backwards-compatible reads of pre-0.8.1 state.
+pub fn check_disabled(socket: &Path, state: Option<&Path>) -> Result<()> {
+    use serde_json::Value;
+    let status = if let Some(path) = state {
+        let Some(disk) = load::<Value>(path)? else {
+            return Ok(()); // Fresh install, no daemon has saved a policy.
+        };
+        disk
+    } else {
+        let mut reply: Value = exchange(socket, Request::Status)?;
+        ensure!(
+            reply["type"] == "status",
+            tr!("Нет статуса службы", "Service status unavailable")
+        );
+        reply["data"].take()
+    };
+    ensure!(
+        status.get("active") == Some(&Value::Null) && status["cleanup_pending"] == false,
+        tr!(
+            "Отключение правил не подтверждено",
+            "Rule removal has not been confirmed"
+        )
+    );
+    Ok(())
+}
+
+pub fn gateways(path: &Path, interface: &str) -> Result<Vec<Gateway>> {
+    let interface = interface.to_owned();
+    match rpc(path, Request::Gateways { interface })? {
+        Response::Gateways(list) => Ok(list),
+        _ => bail!(tr!("Неверный ответ службы", "Unexpected service response")),
+    }
+}
+
+/// Saves the gateway to the draft; `None` returns to the system routes.
+pub fn set_gateway(
+    path: &Path,
+    state: &Status,
+    interface: &str,
+    gateway: Option<std::net::Ipv4Addr>,
+) -> Result<Status> {
+    let mut config = state.state.draft.clone();
+    match gateway {
+        Some(g) => config.gateways.insert(interface.to_owned(), g),
+        None => config.gateways.remove(interface),
+    };
+    let revision = state.state.revision;
+    match rpc(path, Request::Save { revision, config })? {
+        Response::Status(s) => Ok(s),
+        _ => bail!(tr!("Неверный ответ службы", "Unexpected service response")),
+    }
+}
+
+#[cfg(feature = "desktop")]
+pub fn save(path: &Path, revision: u64, config: Config) -> Result<Status> {
+    match rpc(path, Request::Save { revision, config })? {
+        Response::Status(s) => Ok(s),
+        _ => bail!(tr!("Неверный ответ службы", "Unexpected service response")),
+    }
+}
+
+pub fn status(path: &Path) -> Result<Status> {
+    match rpc(path, Request::Status)? {
+        Response::Status(s) => Ok(s),
+        _ => bail!(tr!("Неверный ответ службы", "Unexpected service response")),
+    }
+}
+
+fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut data = vec![];
+    file.take(MAX_FILE + 1).read_to_end(&mut data)?;
+    ensure!(
+        data.len() as u64 <= MAX_FILE,
+        tr!("Файл состояния слишком велик", "State file is too large")
+    );
+    Ok(Some(serde_json::from_slice(&data).with_context(|| {
+        tfmt!(
+            "Не удалось прочитать {}",
+            "Could not read {}",
+            path.display()
+        )
+    })?))
+}
+
+fn store(path: &Path, disk: &Disk) -> Result<()> {
+    // Check the actual on-disk representation, including caches, before
+    // creating a temporary file or changing the kernel. Status can always
+    // return the two saved configs, even without runtime metadata.
+    let mut data = serde_json::to_vec_pretty(disk)?;
+    ensure!(
+        (data.len() as u64) < MAX_FILE,
+        Diagnostic::new(|| tr!("Файл состояния слишком велик", "State file is too large"))
+    );
+    data.push(b'\n');
+    let dir = path.parent().with_context(|| {
+        Diagnostic::new(|| {
+            tr!(
+                "У файла состояния нет каталога",
+                "State file has no parent directory"
+            )
+        })
+    })?;
+    let tmp = path.with_extension("tmp");
+    if tmp.exists() {
+        fs::remove_file(&tmp)?;
+    }
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    file.write_all(&data)?;
+    file.sync_all()?;
+    fs::rename(&tmp, path)?;
+    File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+struct Controller {
+    path: PathBuf,
+    demo: bool,
+    disk: Disk,
+    current: Option<Plan>,
+    warnings: Vec<Diagnostic>,
+    refresh_error: Option<Diagnostic>,
+}
+
+impl Controller {
+    fn new(path: PathBuf, demo: bool) -> Result<Self> {
+        let mut disk = load::<Disk>(&path)?.unwrap_or_default();
+        disk.state.draft = disk.state.draft.normalized()?;
+        disk.state.active = disk.state.active.map(Config::normalized).transpose()?;
+        ensure!(
+            !disk.state.cleanup_pending || disk.state.active.is_none(),
+            tr!(
+                "Одновременно заданы действующая политика и незавершённая очистка",
+                "State contains both an active policy and a pending cleanup"
+            )
+        );
+        Ok(Self {
+            path,
+            demo,
+            disk,
+            current: None,
+            warnings: vec![],
+            refresh_error: None,
+        })
+    }
+    fn apply_config(&mut self, config: Config, new: bool) -> Result<()> {
+        ensure!(
+            !self.disk.state.cleanup_pending,
+            tr!(
+                "Сначала завершите отключение предыдущей политики",
+                "Finish disabling the previous policy first"
+            )
+        );
+        let mut next = self.disk.clone();
+        let snap = Snapshot::read()?;
+        let plan = engine::plan(&config, &snap, &mut next.dns, &mut next.last_networks, true)?;
+        next.dns.retain(|name, _| {
+            config
+                .rules
+                .iter()
+                .any(|r| r.enabled && r.kind == Kind::Domain && &r.value == name)
+        });
+        next.state.active = Some(config);
+        let changed = self
+            .current
+            .as_ref()
+            .is_none_or(|current| !current.same_rules(&plan));
+        let missing = !self.demo && !changed && !Kernel::intact(&plan, Some(&snap))?;
+        let write =
+            new || next.dns != self.disk.dns || next.last_networks != self.disk.last_networks;
+        if write {
+            store(&self.path, &next)?;
+        }
+        let cleanup =
+            if !self.demo && (changed || missing) {
+                match Kernel::install(&plan) {
+                    Ok(w) => w,
+                    Err(e) => {
+                        if write {
+                            store(&self.path, &self.disk).with_context(|| Diagnostic::new(|| tr!(
+                            "Не удалось восстановить файл состояния после сбоя установки",
+                            "Could not restore the state file after installation failed"
+                        )))?;
+                        }
+                        return Err(e);
+                    }
+                }
+            } else {
+                None
+            };
+        self.warnings = plan.warnings.clone();
+        self.warnings.extend(cleanup);
+        self.refresh_error = None;
+        self.current = Some(plan);
+        self.disk = next;
+        Ok(())
+    }
+    fn disable(&mut self) -> Result<()> {
+        if !self.disk.state.cleanup_pending {
+            // Commit intent first: after a crash, never re-install the old policy.
+            let mut next = self.disk.clone();
+            next.state.active = None;
+            next.state.cleanup_pending = !self.demo;
+            next.dns.clear();
+            store(&self.path, &next)?;
+            self.disk = next;
+            self.current = None;
+            self.warnings.clear();
+            self.refresh_error = None;
+        }
+        if self.disk.state.cleanup_pending {
+            ensure!(
+                !self.demo,
+                Diagnostic::new(|| tr!(
+                    "Очистка ядра недоступна в режиме demo",
+                    "Kernel cleanup is unavailable in demo mode"
+                ))
+            );
+            // Kernel::disable can be repeated after any partial failure. Even
+            // if only the final write fails, leave the in-memory marker set.
+            Kernel::disable().with_context(|| {
+                Diagnostic::new(|| tr!("Очистка не завершена", "Cleanup is incomplete"))
+            })?;
+            let mut next = self.disk.clone();
+            next.state.cleanup_pending = false;
+            store(&self.path, &next).with_context(|| {
+                Diagnostic::new(|| {
+                    tr!(
+                        "Не удалось подтвердить очистку",
+                        "Could not confirm cleanup"
+                    )
+                })
+            })?;
+            self.disk = next;
+            self.warnings.clear();
+            self.refresh_error = None;
+        }
+        Ok(())
+    }
+    fn restore(&mut self) -> Result<()> {
+        if !self.demo && self.disk.state.active.is_none() {
+            // Also reconcile older files without an explicit cleanup marker.
+            self.disable()
+        } else {
+            self.refresh()
+        }
+    }
+    fn refresh(&mut self) -> Result<()> {
+        if self.disk.state.cleanup_pending {
+            return self.disable();
+        }
+        if let Some(active) = self.disk.state.active.clone() {
+            self.apply_config(active, false)?;
+        }
+        Ok(())
+    }
+    /// Rejects typos early. Unchanged gateways may belong to an interface that is now absent.
+    fn check_gateways(&self, config: &Config) -> Result<()> {
+        let old = &self.disk.state.draft.gateways;
+        let mut changed = config
+            .gateways
+            .iter()
+            .filter(|(dev, gateway)| old.get(*dev) != Some(*gateway))
+            .peekable();
+        if changed.peek().is_none() {
+            return Ok(());
+        }
+        let interfaces = Snapshot::read()?.interfaces;
+        for (dev, gateway) in changed {
+            let iface = interfaces
+                .iter()
+                .find(|i| &i.name == dev)
+                .with_context(|| {
+                    tfmt!("Интерфейс {dev} не обнаружен", "Interface {dev} not found")
+                })?;
+            ensure!(
+                iface.on_link(*gateway).is_some(),
+                tfmt!(
+                    "{dev}: шлюз {gateway} должен быть другим узлом из подсети интерфейса ({})",
+                    "{dev}: gateway {gateway} must be a different host on the interface subnet ({})",
+                    if iface.ipv4.is_empty() {
+                        tr!("нет IPv4", "no IPv4 addresses").to_owned()
+                    } else {
+                        iface.ipv4.join(", ")
+                    }
+                )
+            );
+        }
+        Ok(())
+    }
+    // A failed observation cannot undo an already committed mutation. Return
+    // the authoritative state and never claim an unverified live installation.
+    fn report(&self) -> Response {
+        let mut status = Status {
+            state: self.disk.state.clone(),
+            networks: vec![],
+            interfaces: vec![],
+            mode: if self.demo { "demo" } else { "live" }.into(),
+            installed: false,
+            warnings: self
+                .warnings
+                .iter()
+                .chain(&self.refresh_error)
+                .map(ToString::to_string)
+                .collect(),
+        };
+        if status.state.cleanup_pending {
+            status.warnings.push(
+                tr!(
+                    "Очистка не завершена. Служба повторит её при обновлении политики.",
+                    "Cleanup is incomplete. The service will retry on policy refresh."
+                )
+                .into(),
+            );
+        }
+        let observed = Snapshot::read().and_then(|snap| {
+            if let Some(plan) = &self.current {
+                status.installed = self.demo || Kernel::intact(plan, Some(&snap))?;
+            }
+            status.networks = snap.networks();
+            status.interfaces = snap.interfaces;
+            Ok(())
+        });
+        if let Err(e) = observed {
+            status.warnings.push(tfmt!(
+                "Не удалось проверить состояние сети: {e:#}",
+                "Could not check network status: {e:#}"
+            ));
+        }
+        Response::Status(status)
+    }
+    fn execute(&mut self, req: Request) -> Result<Response> {
+        match req {
+            Request::Status => {}
+            Request::Preview => {
+                let snap = Snapshot::read()?;
+                let plan = engine::plan(
+                    &self.disk.state.draft,
+                    &snap,
+                    &mut self.disk.dns.clone(),
+                    &mut self.disk.last_networks.clone(),
+                    true,
+                )?;
+                return Ok(Response::Preview {
+                    text: plan.preview(),
+                    warnings: plan.warnings.iter().map(ToString::to_string).collect(),
+                });
+            }
+            Request::Save { revision, config } => {
+                ensure!(
+                    revision == self.disk.state.revision,
+                    tr!(
+                        "Черновик изменён другим клиентом. Обновите состояние.",
+                        "Another client changed the draft. Refresh the status."
+                    )
+                );
+                let config = config.normalized()?;
+                self.check_gateways(&config)?;
+                let mut next = self.disk.clone();
+                next.state.revision = revision.checked_add(1).context(tr!(
+                    "Переполнение версии черновика",
+                    "Draft revision overflow"
+                ))?;
+                next.state.draft = config;
+                store(&self.path, &next)?;
+                self.disk = next;
+            }
+            Request::Apply { revision } => {
+                ensure!(
+                    revision == self.disk.state.revision,
+                    tr!(
+                        "Черновик изменён другим клиентом. Обновите состояние.",
+                        "Another client changed the draft. Refresh the status."
+                    )
+                );
+                ensure!(
+                    self.disk.state.draft.rules.iter().any(|r| r.enabled),
+                    tr!(
+                        "Нет включённых правил. Чтобы очистить маршрутизацию, используйте «Отключить».",
+                        "No rules are enabled. Use Disable to clear the routing policy."
+                    )
+                );
+                self.apply_config(self.disk.state.draft.clone(), true)?;
+            }
+            Request::Disable => self.disable()?,
+            Request::Refresh => self.refresh()?,
+            Request::Gateways { interface } => {
+                return Ok(Response::Gateways(engine::gateways(
+                    &Snapshot::read()?,
+                    &interface,
+                )?));
+            }
+            Request::Ready { path } => {
+                ensure!(
+                    crate::model::cgroup(&path),
+                    tr!("Неверный путь cgroup", "Invalid cgroup path")
+                );
+                ensure!(
+                    !self.demo,
+                    tr!(
+                        "Запуск приложения разрешён только в рабочем режиме",
+                        "Applications can only be launched in live mode"
+                    )
+                );
+                // Refresh only on cache miss: most application launches need no DNS lookup.
+                if !self.current.as_ref().is_some_and(|p| p.ready(&path)) {
+                    self.refresh()?;
+                }
+                let plan = self
+                    .current
+                    .as_ref()
+                    .filter(|p| p.ready(&path))
+                    .with_context(|| {
+                        tfmt!(
+                            "Для {path} нет действующего App-правила",
+                            "No active application rule for {path}"
+                        )
+                    })?;
+                ensure!(
+                    Kernel::intact(plan, None)?,
+                    tfmt!(
+                        "Для {path} нет установленного правила. Добавьте и примените App-правило.",
+                        "No rule is installed for {path}. Add and apply an application rule."
+                    )
+                );
+                return Ok(Response::Ready);
+            }
+        }
+        Ok(self.report())
+    }
+}
+
+fn request_reply(input: Result<Envelope>, ctl: &Mutex<Controller>) -> Result<Vec<u8>> {
+    let envelope = match input {
+        Ok(envelope) => envelope,
+        Err(e) => return reply_bytes(Response::Error(format!("{e:#}"))),
+    };
+    let en = match envelope.locale.as_deref() {
+        Some("ru") => false,
+        Some("en") => true,
+        None => i18n::english(),
+        Some(_) => {
+            return reply_bytes(Response::Error(
+                tr!("Неподдерживаемый язык", "Unsupported language").into(),
+            ));
+        }
+    };
+    i18n::with_language(en, || {
+        let result = ctl
+            .lock()
+            .map_err(|_| anyhow::anyhow!(tr!("Служба недоступна", "Service unavailable")))
+            .and_then(|mut ctl| ctl.execute(envelope.request));
+        // Localize even size-limit fallback replies before restoring the thread locale.
+        reply_bytes(result.unwrap_or_else(|e| Response::Error(format!("{e:#}"))))
+    })
+}
+
+fn activated() -> Result<UnixListener> {
+    ensure!(
+        std::env::var("LISTEN_PID")
+            .ok()
+            .and_then(|x| x.parse().ok())
+            == Some(std::process::id())
+            && std::env::var("LISTEN_FDS").as_deref() == Ok("1"),
+        tr!(
+            "Рабочую службу нужно запускать через splittun.socket / splittun.service",
+            "Start the live service through splittun.socket / splittun.service"
+        )
+    );
+    let listener = unsafe { UnixListener::from_raw_fd(3) };
+    ensure!(
+        listener.local_addr()?.as_pathname() == Some(Path::new(SOCKET)),
+        tr!("Неверный сокет активации", "Invalid activation socket")
+    );
+    // Prevent command helpers from inheriting the administrative socket.
+    ensure!(
+        unsafe { libc::fcntl(3, libc::F_SETFD, libc::FD_CLOEXEC) } != -1,
+        tr!("Не удалось задать CLOEXEC", "Could not set CLOEXEC")
+    );
+    Ok(listener)
+}
+
+pub fn daemon(socket: &Path, state: PathBuf, demo: bool) -> Result<()> {
+    let listener = if demo {
+        ensure!(
+            socket != Path::new(SOCKET),
+            tr!(
+                "Для demo укажите собственный --socket",
+                "Specify a separate --socket for demo mode"
+            )
+        );
+        let parent = socket.parent().context(tr!(
+            "Нет родительского каталога сокета",
+            "Socket has no parent directory"
+        ))?;
+        let meta = fs::metadata(parent)?;
+        use std::os::unix::fs::MetadataExt;
+        ensure!(
+            meta.is_dir()
+                && meta.uid() == unsafe { libc::geteuid() }
+                && meta.permissions().mode() & 0o077 == 0,
+            tr!(
+                "Каталог demo-сокета должен принадлежать вам и иметь режим 0700",
+                "You must own the demo socket directory and set its permissions to 0700"
+            )
+        );
+        if socket.exists() {
+            ensure!(
+                fs::symlink_metadata(socket)?.file_type().is_socket(),
+                tr!("Путь не является сокетом", "Path is not a socket")
+            );
+            ensure!(
+                UnixStream::connect(socket).is_err(),
+                tr!(
+                    "Демон уже слушает этот сокет",
+                    "A daemon is already listening on this socket"
+                )
+            );
+            fs::remove_file(socket)?;
+        }
+        let listener = UnixListener::bind(socket)?;
+        fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
+        listener
+    } else {
+        activated()?
+    };
+    let mut controller = Controller::new(state, demo)?;
+    if let Err(e) = controller.restore() {
+        let msg = Diagnostic::new(|| {
+            tfmt!(
+                "Не удалось восстановить состояние: {e:#}",
+                "Could not restore state: {e:#}"
+            )
+        });
+        eprintln!("{msg}");
+        controller.warnings.push(msg);
+    }
+    let ctl = Arc::new(Mutex::new(controller));
+    let poll = ctl.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(30));
+            let Ok(mut ctl) = poll.lock() else {
+                return;
+            };
+            if let Err(e) = ctl.refresh() {
+                let msg = Diagnostic::new(|| {
+                    tfmt!(
+                        "Не удалось обновить политику: {e:#}",
+                        "Could not refresh policy: {e:#}"
+                    )
+                });
+                if ctl.refresh_error.as_ref() != Some(&msg) {
+                    eprintln!("{msg}");
+                    ctl.refresh_error = Some(msg);
+                }
+            }
+        }
+    });
+    let clients = Arc::new(AtomicUsize::new(0));
+    for conn in listener.incoming() {
+        let mut conn = conn?;
+        if clients.fetch_add(1, Ordering::AcqRel) >= CLIENTS {
+            clients.fetch_sub(1, Ordering::AcqRel);
+            continue;
+        }
+        let (ctl, clients) = (ctl.clone(), clients.clone());
+        std::thread::spawn(move || {
+            struct Slot(Arc<AtomicUsize>);
+            impl Drop for Slot {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+            let _slot = Slot(clients);
+            let result = (|| {
+                conn.set_read_timeout(Some(Duration::from_secs(3)))?;
+                conn.set_write_timeout(Some(Duration::from_secs(3)))?;
+                read_json(&conn, MAX_REQUEST)
+            })();
+            // Never append a second JSON document after a partial stream write.
+            if let Ok(payload) = request_reply(result, &ctl) {
+                let _ = conn.write_all(&payload);
+            }
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::cell::RefCell;
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            static ID: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "splittun-state-{}-{}",
+                std::process::id(),
+                ID.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&dir).unwrap();
+            Self(dir.join("state.json"))
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            fs::remove_dir_all(self.0.parent().unwrap()).unwrap();
+        }
+    }
+
+    fn config() -> Config {
+        serde_json::from_value(json!({
+            "rules": [{"name":"vpn", "kind":"network", "value":"192.0.2.0/24", "interface":"tun0"}]
+        }))
+        .unwrap()
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct Objects {
+        nft: bool,
+        rules: [bool; 2],
+    }
+    thread_local! {
+        static OBJECTS: RefCell<Objects> = const {
+            RefCell::new(Objects { nft: true, rules: [true, true] })
+        };
+    }
+
+    // Emulate only the kernel objects. The production controller, persistence,
+    // nft recognition, rule matching and both cleanup passes run unchanged.
+    fn backend(args: &[&str]) -> Result<String> {
+        OBJECTS.with_borrow_mut(|objects| {
+            let output = match args {
+                ["-j", "list", "tables"] if objects.nft => {
+                    json!({"nftables":[{"table":{"family":"inet","name":"splittun_managed"}}]})
+                }
+                ["-j", "list", "tables"] => json!({"nftables":[]}),
+                ["-j", "list", "table", "inet", "splittun_managed"] => json!({
+                    "nftables":[{"chain":{"name":"bank_1"}},{"chain":{"name":"classify"}},
+                        {"chain":{"name":"guard"}},{"chain":{"name":"egress_nat"}}]
+                }),
+                ["delete", "table", "inet", "splittun_managed"] => {
+                    assert!(objects.nft);
+                    objects.nft = false;
+                    return Ok(String::new());
+                }
+                ["-j", "-N", "-4", "rule", "show"] => {
+                    let mut rules = vec![json!({"priority":8000, "fwmark":"0x5a000000",
+                        "fwmask":"0xffff0000","table":42100,"protocol":99})];
+                    for (i, present) in objects.rules.iter().enumerate() {
+                        if *present {
+                            rules.push(json!({"priority":8000+64*i,"table":42100+64*i,
+                                "fwmark":0x5a000000+0x400000*i,"fwmask":"0xffff0000","protocol":242}));
+                        }
+                    }
+                    json!(rules)
+                }
+                ["-4", "rule", "del", "priority", pref, "fwmark", _, "lookup", _, "protocol", "242"] => {
+                    let bank = match *pref {
+                        "8000" => 0,
+                        "8064" => 1,
+                        _ => panic!("unexpected priority {pref}"),
+                    };
+                    assert!(!objects.nft && objects.rules[bank]);
+                    objects.rules[bank] = false;
+                    return Ok(String::new());
+                }
+                ["-j", "-N", "-6", "rule", "show"]
+                | ["-j", "-N", "-details", "address", "show"]
+                | ["-j", "-N", "-4" | "-6", "route", "show", "table", "all"] => json!([]),
+                _ => panic!("unexpected command {args:?}"),
+            };
+            Ok(output.to_string())
+        })
+    }
+
+    #[test]
+    fn request_language_is_scoped_including_cached_warnings() {
+        let file = Fixture::new();
+        engine::TEST_COMMAND.set(|_, args| backend(args));
+        let ctl = Mutex::new(Controller::new(file.0.clone(), true).unwrap());
+        let call = |value| {
+            let req: Envelope = serde_json::from_value(value).unwrap();
+            let reply = request_reply(Ok(req), &ctl).unwrap();
+            serde_json::from_slice::<Response>(&reply).unwrap()
+        };
+        let default = i18n::language();
+        // A legacy write without locale is still valid.
+        let Response::Status(saved) = call(json!({"op":"save","revision":0,"config":config()}))
+        else {
+            panic!()
+        };
+        assert_eq!(saved.state.revision, 1);
+        let Response::Status(applied) = call(json!({"op":"apply","revision":1,"locale":"ru"}))
+        else {
+            panic!()
+        };
+        assert!(applied.warnings[0].contains("интерфейс отсутствует"));
+        for (locale, warning, error) in [
+            ("en", "interface not found", "Another client"),
+            ("ru", "интерфейс отсутствует", "Черновик изменён"),
+        ] {
+            let Response::Status(state) = call(json!({"op":"status","locale":locale})) else {
+                panic!()
+            };
+            assert!(state.warnings[0].contains(warning));
+            assert_eq!(state.state.draft, config());
+            let Response::Error(msg) = call(json!({"op":"apply","revision":0,"locale":locale}))
+            else {
+                panic!()
+            };
+            assert!(msg.contains(error));
+            assert_eq!(i18n::language(), default);
+        }
+        let Response::Status(legacy) = call(json!({"op":"status"})) else {
+            panic!()
+        };
+        assert!(legacy.warnings[0].contains(tr!("интерфейс отсутствует", "interface not found")));
+    }
+
+    #[test]
+    fn nested_background_errors_follow_the_reader_locale() {
+        let file = Fixture::new();
+        engine::TEST_COMMAND.set(|_, _| Ok("{}".into()));
+        let mut ctl = Controller::new(file.0.clone(), false).unwrap();
+        let error = i18n::with_language(false, || ctl.restore().unwrap_err());
+        assert_eq!(
+            i18n::with_language(true, || format!("{error:#}")),
+            "Cleanup is incomplete: Invalid nft response"
+        );
+        assert_eq!(
+            i18n::with_language(false, || format!("{error:#}")),
+            "Очистка не завершена: Некорректный ответ nft"
+        );
+    }
+
+    #[test]
+    fn localized_requests_keep_validation_and_size_limits() {
+        for input in [
+            r#"{"op":"apply","revision":1,"extra":0,"locale":"en"}"#,
+            r#"{"op":"apply","revision":1,"revision":2,"locale":"en"}"#,
+            r#"{"op":"save","revision":0,"locale":"en","config":{"rules":[],"locale":"en"}}"#,
+            r#"{"op":"status","locale":"ru","locale":"en"}"#,
+        ] {
+            assert!(serde_json::from_str::<Envelope>(input).is_err(), "{input}");
+        }
+        let req = Request::Ready {
+            path: String::new(),
+        };
+        let overhead = encode(&req, MAX_REQUEST).unwrap().len();
+        let request = Request::Ready {
+            path: "x".repeat(MAX_REQUEST as usize - overhead),
+        };
+        assert_eq!(
+            encode(&request, MAX_REQUEST).unwrap().len() as u64,
+            MAX_REQUEST
+        );
+        let envelope = Envelope {
+            locale: Some("en".into()),
+            request,
+        };
+        assert!(encode(&envelope, MAX_REQUEST).is_err());
+    }
+
+    #[test]
+    fn older_daemon_rejecting_locale_gets_one_request_and_a_restart_hint() {
+        let file = Fixture::new();
+        let socket = file.0.with_extension("sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let value: serde_json::Value = read_json(&conn, MAX_REQUEST).unwrap();
+            assert_eq!(value["locale"], "en");
+            assert_eq!(value["op"], "apply");
+            let error = serde_json::from_value::<Request>(value).unwrap_err();
+            conn.write_all(&reply_bytes(Response::Error(error.to_string())).unwrap())
+                .unwrap();
+        });
+        let error =
+            i18n::with_language(true, || rpc(&socket, Request::Apply { revision: 0 })).unwrap_err();
+        server.join().unwrap();
+        assert!(error.to_string().contains("restart"), "{error}");
+    }
+
+    #[test]
+    fn interrupted_disable_retries_on_refresh_or_restart() {
+        for fail_before_nft in [true, false] {
+            let file = Fixture::new();
+            // Legacy state: the daemon can read it, but prerm needs positive confirmation.
+            let legacy = json!({"revision":7, "draft":config(), "active":config()});
+            fs::write(&file.0, legacy.to_string()).unwrap();
+            let mut ctl = Controller::new(file.0.clone(), false).unwrap();
+            assert!(!ctl.disk.state.cleanup_pending);
+            OBJECTS.set(Objects {
+                nft: true,
+                rules: [true, true],
+            });
+            engine::TEST_COMMAND.set(if fail_before_nft {
+                |_, args| {
+                    ensure!(args.first() != Some(&"delete"), "nft failure");
+                    backend(args)
+                }
+            } else {
+                |_, args| {
+                    ensure!(
+                        !args.starts_with(&["-4", "rule", "del", "priority", "8064"]),
+                        "bank failure"
+                    );
+                    backend(args)
+                }
+            });
+            assert!(ctl.execute(Request::Disable).is_err());
+            let Response::Status(status) = ctl.execute(Request::Status).unwrap() else {
+                panic!()
+            };
+            assert!(status.state.active.is_none() && status.state.cleanup_pending);
+            assert!(!status.installed && !status.warnings.is_empty());
+            assert!(ctl.execute(Request::Apply { revision: 7 }).is_err());
+            assert!(check_disabled(Path::new(""), Some(&file.0)).is_err());
+            OBJECTS.with_borrow(|o| {
+                assert_eq!(o.nft, fail_before_nft);
+                assert_eq!(o.rules, [fail_before_nft, true]);
+            });
+            engine::TEST_COMMAND.set(|_, args| backend(args));
+            if fail_before_nft {
+                ctl.execute(Request::Refresh).unwrap();
+            } else {
+                ctl = Controller::new(file.0.clone(), false).unwrap();
+                assert!(ctl.disk.state.cleanup_pending);
+                ctl.restore().unwrap();
+            }
+            OBJECTS.with_borrow(|o| assert!(!o.nft && o.rules == [false, false]));
+            assert!(!ctl.disk.state.cleanup_pending && ctl.disk.state.active.is_none());
+            assert_eq!(ctl.disk.state.draft, config());
+            check_disabled(Path::new(""), Some(&file.0)).unwrap();
+            ctl.execute(Request::Disable).unwrap();
+        }
+    }
+
+    #[test]
+    fn committed_save_survives_failed_snapshot_and_oversized_runtime_data() {
+        let file = Fixture::new();
+        engine::TEST_COMMAND.set(|_, _| bail!("no snapshot"));
+        let mut ctl = Controller::new(file.0.clone(), true).unwrap();
+        ctl.disk.state.active = Some(Config::default());
+        let Response::Status(mut status) = ctl
+            .execute(Request::Save {
+                revision: 0,
+                config: config(),
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(status.state.revision, 1);
+        assert!(status.warnings.iter().any(|w| w.contains("no snapshot")));
+        assert!(!status.installed);
+        assert!(ctl.execute(Request::Apply { revision: 1 }).is_err());
+        status.warnings.push("x".repeat(MAX_RESPONSE as usize));
+        let data = reply_bytes(Response::Status(status)).unwrap();
+        assert!(data.len() as u64 <= MAX_RESPONSE);
+        let Response::Status(ack) = serde_json::from_slice(&data).unwrap() else {
+            panic!()
+        };
+        let disk = Controller::new(file.0.clone(), true).unwrap().disk;
+        assert_eq!(ack.state.draft, disk.state.draft);
+        assert_eq!(ack.state.active, disk.state.active);
+        assert_eq!(ack.state.revision, 1);
+        assert!(!ack.warnings.is_empty());
+    }
+
+    #[test]
+    fn limits_reject_oversized_writes_before_commit() {
+        let file = Fixture::new();
+        check_disabled(Path::new(""), Some(&file.0)).unwrap();
+        let mut disk = Disk::default();
+        store(&file.0, &disk).unwrap();
+        disk.dns
+            .insert("x".repeat(MAX_FILE as usize), Default::default());
+        assert!(store(&file.0, &disk).is_err());
+        assert!(load::<Disk>(&file.0).unwrap().unwrap().dns.is_empty());
+        let message = "x".repeat(MAX_REQUEST as usize);
+        assert!(encode(&message, MAX_REQUEST).is_err());
+        assert!(encode(&message, MAX_RESPONSE).is_ok());
+        fs::write(&file.0, r#"{"active":null}"#).unwrap();
+        assert!(check_disabled(Path::new(""), Some(&file.0)).is_err());
+    }
+}

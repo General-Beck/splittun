@@ -1,0 +1,29 @@
+splittun (0.9.0-1) noble resolute; urgency=medium
+
+  * License the project under Apache-2.0.
+  * Add standalone splittun-cli builds without desktop or web dependencies.
+  * Add English and Russian localization and close the P2/P3 review items.
+
+ -- SplitTun maintainers <splittun@localhost.invalid>  Tue, 29 Dec 2026 20:16:00 +0300
+
+splittun (0.8.2-1) noble resolute; urgency=medium
+
+  * Show build metadata in CLI, Web, TUI and tray.
+  * Use generic example interfaces and document the public build workflow.
+
+ -- SplitTun maintainers <splittun@localhost.invalid>  Tue, 29 Dec 2026 20:02:00 +0300
+
+splittun (0.8.1-1) noble resolute; urgency=high
+
+  * Recover missing IPv4 and IPv6 policy selectors during reconciliation.
+  * Support large status replies without relaxing the request limit.
+  * Retry incomplete policy cleanup and prevent removal while pending.
+
+ -- SplitTun local builds <splittun@localhost.invalid>  Tue, 29 Dec 2026 19:23:00 +0300
+
+splittun (0.8.0-1) resolute; urgency=medium
+
+  * Package the Rust daemon, desktop launcher, local Web UI, TUI and CLI.
+  * Add opt-in service setup and migration from the matching manual build.
+
+ -- SplitTun local builds <splittun@localhost.invalid>  Tue, 29 Dec 2026 18:08:00 +0300

@@ -1,0 +1,36 @@
+name: SplitTun CI
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install test tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends jq iproute2 nftables curl util-linux dpkg-dev desktop-file-utils
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          npm install --prefix target/ui --no-save --ignore-scripts --no-audit --no-fund jsdom@26.1.0
+      - name: Rust, CLI, Web, TUI and demo tests
+        env:
+          NODE_PATH: ${{ github.workspace }}/target/ui/node_modules
+        run: bash tests/check.sh
+      - name: Package both amd64 editions without installing the service
+        run: |
+          bash build-deb.sh dist desktop
+          bash build-deb.sh dist cli
+          (cd dist && sha256sum -c *.deb.sha256)
+          for f in dist/*_amd64.deb; do dpkg-deb --info "$f"; done
+          bash tests/packages.sh dist amd64

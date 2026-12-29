@@ -1,0 +1,31 @@
+Source: splittun
+Section: net
+Priority: optional
+Maintainer: SplitTun maintainers <splittun@localhost.invalid>
+Build-Depends: cargo, rustc (>= 1.88), gcc, dpkg-dev, jq, desktop-file-utils
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: splittun
+Architecture: amd64 arm64 riscv64
+Conflicts: splittun-cli
+Replaces: splittun-cli
+Depends: ${shlibs:Depends}, systemd (>= 252), iproute2, nftables, passwd, util-linux, coreutils, bash
+Recommends: dbus-user-session, xdg-utils, libnotify-bin, python3-gi, gir1.2-gdkpixbuf-2.0, gir1.2-gtk-4.0
+Description: Split routing for Linux desktop applications and networks
+ SplitTun assigns applications and groups to existing network interfaces
+ through cgroup v2, policy routing and nftables. Includes a tray launcher,
+ local web interface, terminal UI and command-line tools.
+ .
+ Run splittun-setup as administrator to grant access and activate the
+ systemd units. Installation alone does not change routing policy.
+
+Package: splittun-cli
+Architecture: amd64 arm64 riscv64
+Conflicts: splittun
+Replaces: splittun
+Depends: ${shlibs:Depends}, systemd (>= 252), iproute2, nftables, passwd, util-linux, coreutils, bash
+Description: Split routing for Linux servers and command-line users
+ Headless SplitTun daemon, CLI and systemd units. No tray, web server,
+ terminal UI, graphical launcher, icon helper or desktop recommendations.
+ Run splittun-setup as administrator to activate the service.

@@ -1,0 +1,15 @@
+SplitTun on Ubuntu
+==================
+
+Use "splittun" for Desktop or "splittun-cli" for a headless system.
+These are alternative packages, not add-ons. Both install /usr/bin/splittun.
+Installing alone does not activate the service or change routing policy.
+Read INSTALL.md or INSTALL.ru.md before activation, especially over SSH.
+
+First installation: sudo /usr/sbin/splittun-setup "$USER"
+Existing service:   sudo systemctl restart splittun.service
+Status:             splittun status
+Before removal:     splittun disable, then check cleanup_pending is false.
+
+For support, do not post the access URL, private keys or state.json.
+https://github.com/General-Beck/splittun

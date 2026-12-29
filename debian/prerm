@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+[ "$1" = remove ] || exit 0
+[ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ] || exit 0
+# Never stop a separate manual installation or vendor override.
+for unit in splittun.service splittun.socket; do
+    path=$(systemctl show -p FragmentPath --value "$unit")
+    case "$path" in
+        /usr/lib/systemd/system/"$unit"|/lib/systemd/system/"$unit") ;;
+        *) exit 0 ;;
+    esac
+done
+# Stopping the service does not remove kernel rules. An inactive socket
+# is not evidence of cleanup; check the persisted confirmation instead.
+if systemctl is-active --quiet splittun.socket; then
+    set -- /usr/bin/splittun --socket /run/splittun.sock check-disabled
+else
+    set -- /usr/bin/splittun check-disabled --state /var/lib/splittun/state.json
+fi
+if ! "$@"; then
+    case "${SPLITTUN_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}}" in
+        ru*) echo 'SplitTun: очистка не подтверждена. Запустите службу, выполните sudo /usr/bin/splittun disable и повторите удаление.' >&2 ;;
+        *) echo 'SplitTun: cleanup unconfirmed. Start the current service, run sudo /usr/bin/splittun disable and retry removal.' >&2 ;;
+    esac
+    exit 1
+fi
+systemctl disable --now splittun.socket splittun.service

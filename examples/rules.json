@@ -1,0 +1,7 @@
+{
+  "rules": [
+    { "name": "Домашняя сеть", "enabled": true, "kind": "network", "value": "192.168.44.0/24", "interface": "eth0" },
+    { "name": "Пример домена через VPN", "enabled": true, "kind": "domain", "value": "example.org", "interface": "awg0" },
+    { "name": "Сеть ZeroTier", "enabled": false, "kind": "network", "value": "10.55.0.0/24", "interface": "zt0" }
+  ]
+}

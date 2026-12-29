@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Non-privileged verification. Never run guest networking scripts on the host.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ -z ${CARGO_HOME:-} && -d .cargo-cache/registry ]]; then export CARGO_HOME=$PWD/.cargo-cache; fi
+export NODE_PATH=${NODE_PATH:-"$PWD/target/ui/node_modules"}
+for f in tests/*.sh ports/*.sh install.sh build-deb.sh debian/splittun-setup; do bash -n "$f"; done
+for f in debian/postinst debian/prerm debian/postrm; do sh -n "$f"; done
+node --check web/app.js
+cargo fmt --check
+export STRICT=1
+cargo clippy --locked --no-default-features --all-targets -- -D warnings
+cargo test --locked --no-default-features
+cargo build --locked --no-default-features
+bash tests/cli.sh target/debug/splittun
+if cargo tree --locked --no-default-features --edges normal --prefix none | grep -E '^(ksni|zbus|axum|tokio|crossterm) '; then
+    echo "Desktop dependency in headless build" >&2
+    exit 1
+fi
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --locked
+bin=target/debug/splittun
+v=$(dpkg-parsechangelog -SVersion)
+[[ $("$bin" --version) == "splittun ${v%%-*}" ]]
+bash tests/demo.sh "$bin"
+bash ports/profiles.sh "$bin"
+bash ports/status-limit.sh "$bin"
+node ports/profile.cjs
+node tests/about.cjs

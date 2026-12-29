@@ -1,0 +1,35 @@
+[Unit]
+Description=SplitTun Linux policy routing service
+Requires=splittun.socket
+After=splittun.socket network.target
+
+[Service]
+Type=simple
+# Optional: lets SplitTun ask the local ZeroTier service which gateway the network publishes.
+ExecStartPre=-+/usr/bin/install -m 0400 /var/lib/zerotier-one/authtoken.secret /run/splittun/zerotier.token
+ExecStart=/usr/local/bin/splittun daemon
+Restart=on-failure
+RestartSec=2s
+StateDirectory=splittun
+StateDirectoryMode=0700
+RuntimeDirectory=splittun
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

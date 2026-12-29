@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=SplitTun
+Comment=Split tunneling for applications, websites and networks
+Comment[ru]=Раздельная маршрутизация приложений, сайтов и сетей
+Exec=/usr/local/bin/splittun tray
+Icon=splittun
+Terminal=false
+Categories=Network;
+Keywords=vpn;tunnel;amnezia;zerotier;туннель;сеть;

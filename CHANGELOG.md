@@ -1,0 +1,24 @@
+# Changelog
+
+[Русский](CHANGELOG.ru.md)
+
+## 0.9.0
+
+- Apache-2.0 for SplitTun. English and Russian CLI, daemon diagnostics, Web, tray, TUI and documentation. Use `--lang en` or `--lang ru`. Restart an older daemon after updating.
+- Standalone splittun-cli packages for amd64, arm64 and riscv64. No tray, icon helper, GUI recommendations, Web UI or TUI in this edition.
+- Fix P2.1: disallow all local IPv4 addresses as the gateway, including secondary addresses within the same prefix.
+- Fix P2.2 and P2.5: block group launch when displayed draft and active assignments diverge. Render a successful save immediately and report catalog reload failures without showing stale rows.
+- Fix P2.3 and P2.4: bound TUI selection after list changes, and retry failed systemd scope reloads on the next launch.
+- Fix P3.1–P3.3: bounded parallel manual group launch, serialized tray startup and retry of transient icon rendering failures.
+
+## 0.8.2
+
+About in Web, tray and TUI; standalone CLI build metadata; initial GitHub checks.
+
+## 0.8.1
+
+Restore lost IPv4 and IPv6 selectors, bound RPC responses separately from requests and recover unfinished cleanup on restart.
+
+## 0.8.0
+
+Select direct networks by interface instead of entering fixed addresses. Keep host DNS behavior.

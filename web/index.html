@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="{{LANG}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-en="SplitTun · Split tunneling">SplitTun · Раздельная маршрутизация</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="frame bar">
+      <a class="brand" href="/" aria-label="SplitTun"><span class="logo">ST</span><strong>Split<span>Tun</span></strong></a>
+      <div class="bar-right">
+        <span class="local">127.0.0.1 · UNIX IPC</span><span class="pill" id="status" data-en="Connecting">Подключение</span>
+        <select id="language" aria-label="Язык" title="Язык">
+          <option value="ru" lang="ru">RU</option><option value="en" lang="en">EN</option>
+        </select>
+        <button id="about-open" aria-haspopup="dialog" aria-controls="about" aria-label="О программе" title="О программе"><span aria-hidden="true">i</span><span data-en="About">О программе</span></button>
+      </div>
+    </div>
+  </header>
+  <main class="frame">
+    <section class="intro">
+      <div><p class="eyebrow">LINUX / POLICY ROUTING</p><h1><span data-en="Split">Раздельная</span><br><span data-en="tunneling">маршрутизация</span></h1>
+      <p class="lede" data-en="Choose a primary interface and directly accessible networks for each app. SplitTun detects subnets and updates them when routes change.">Выберите для приложения основной выход и сети, доступные напрямую. SplitTun сам определит подсети и обновит их при изменении маршрутов.</p></div>
+      <button id="new" class="primary" data-control disabled data-en="+ New rule">+ Новое правило</button>
+    </section>
+    <div id="notice" role="status" aria-live="polite" class="notice" hidden></div>
+    <section class="panel app-panel" aria-labelledby="login-title">
+      <div class="panel-head login-head">
+        <div><p class="eyebrow" data-en="SIGN-IN">ВХОД В СИСТЕМУ</p><h2 id="login-title" data-en="Startup apps">Автозапуск приложений</h2></div>
+        <label class="tray-toggle"><input id="tray-login" type="checkbox" disabled> <span data-en="Start SplitTun at sign-in">Запускать SplitTun при входе</span></label>
+      </div>
+      <p class="annotation" id="login-note" aria-live="polite" data-en="Loading settings…">Загрузка настроек…</p>
+      <div id="login-apps"></div>
+      <p class="footnote" id="login-feedback" role="status"></p>
+    </section>
+    <section class="panel app-panel" aria-labelledby="groups-title">
+      <div class="panel-head"><div><p class="eyebrow" data-en="NETWORK TARGETS">СЕТЕВЫЕ ЦЕЛИ</p><h2 id="groups-title" data-en="App groups">Группы приложений</h2></div><button id="group-new" data-control disabled data-en="+ New group">+ Новая группа</button></div>
+      <p class="annotation" data-en="Use one network profile for the whole group. Your system resolves DNS names without address overrides in the browser.">Один сетевой профиль для всей группы. Имена разрешает системный DNS, без подстановки адресов в браузере.</p>
+      <p id="groups-empty" class="empty" data-en="No groups yet. Try “Amnezia + LAN” for your browser or “ZeroTier only” for work apps.">Групп пока нет. Например: «Amnezia + LAN» для браузера или «Только ZeroTier» для рабочих программ.</p>
+      <div id="groups" class="group-list"></div>
+    </section>
+    <section class="panel app-panel" aria-labelledby="apps-title">
+      <div class="panel-head"><div><p class="eyebrow" data-en="DESKTOP APPS">ПРИЛОЖЕНИЯ РАБОЧЕГО СТОЛА</p><h2 id="apps-title" data-en="Choose apps">Выберите приложения</h2></div><span class="pill subtle" id="apps-count" data-en="0 selected">0 выбрано</span></div>
+      <p class="annotation" data-en="Click “Networks” next to an app. For multiple apps, check them in the table, choose a profile and click “Assign”.">Нажмите «Сети» у приложения. Для нескольких программ отметьте их в таблице, выберите профиль и нажмите «Назначить».</p>
+      <div class="app-toolbar">
+        <label class="app-control" data-en="Search">Поиск<input id="apps-search" type="search" placeholder="Имя или идентификатор приложения" autocomplete="off"></label>
+        <label class="app-control" data-en="Group or primary interface">Группа или основной выход<select id="apps-target"><option value="" data-en="Choose a target">Выберите цель</option></select></label>
+        <div class="actions"><button id="apps-assign" class="primary" disabled data-en="Assign">Назначить</button><button id="apps-remove" disabled data-en="Unassign">Снять назначение</button></div>
+      </div>
+      <p id="apps-target-note" class="footnote" aria-live="polite"></p>
+      <details id="gateway-box" hidden><summary data-en="Advanced: primary gateway">Дополнительно: шлюз основного выхода</summary><div class="app-toolbar gateway-box">
+        <label class="app-control" data-en="IPv4 gateway for this interface">Шлюз IPv4 для этого интерфейса<select id="gateway"></select></label>
+        <label class="app-control" id="gateway-manual-box" hidden data-en="Gateway address">Адрес шлюза<input id="gateway-manual" inputmode="decimal" placeholder="10.55.0.245" autocomplete="off" spellcheck="false"></label>
+        <div class="actions"><button id="gateway-save" disabled data-en="Save gateway">Сохранить шлюз</button></div>
+      </div></details>
+      <fieldset class="direct-box" id="direct-box" hidden>
+        <legend data-en="Direct access to other networks">Дополнительно доступны напрямую</legend>
+        <p class="annotation" data-en="Select the networks you need. Other traffic will use the primary interface.">Отметьте нужные сети. Остальной трафик пойдёт через основной выход.</p>
+        <div id="direct-list" class="direct-list"></div>
+        <details><summary data-en="Advanced: fixed subnet or system-wide access">Дополнительно: фиксированная подсеть или доступ для всего компьютера</summary>
+        <div class="app-toolbar">
+          <label class="app-control" data-en="Other network">Другая сеть<input id="direct-network" placeholder="192.168.50.0/24" autocomplete="off" spellcheck="false"></label>
+          <label class="app-control" data-en="Via interface">Через интерфейс<select id="direct-interface"></select></label>
+          <div class="actions"><button id="direct-add" data-en="Add network">Добавить сеть</button></div>
+        </div>
+        <div class="actions"><button id="direct-global" disabled data-en="Allow system-wide access to selected networks">Открыть отмеченные для всего компьютера</button></div>
+        <p class="footnote" data-en="This adds network rules at the top of the draft. They will apply to all apps on this computer.">Эта кнопка добавит обычные правила сетей в начало черновика. Они подействуют на все программы компьютера.</p>
+        </details>
+      </fieldset>
+      <p id="apps-empty" class="annotation" role="status" data-en="Loading apps…">Загружаем список приложений…</p>
+      <div class="table-wrap app-scroll" id="apps-table" hidden>
+        <table><thead><tr><th data-en="Select">Отметка</th><th data-en="App">Приложение</th><th data-en="Draft">Черновик</th><th data-en="Active">Активно</th><th data-en="Actions">Действия</th></tr></thead><tbody id="apps-rows"></tbody></table>
+      </div>
+      <div class="actions"><button id="apps-apply" disabled data-en="Apply draft">Применить черновик</button><button id="apps-refresh" disabled data-en="Refresh list">Обновить список</button></div>
+      <p class="footnote" data-en="The rule applies to apps started with “Launch”. A warning appears if an app is still running outside SplitTun.">Правило действует на приложения, запущенные этой кнопкой. Если приложение осталось вне группы SplitTun, вы увидите предупреждение.</p>
+    </section>
+    <div class="workspace">
+      <section class="panel rules" aria-labelledby="rules-title">
+        <div class="panel-head"><div><p class="eyebrow" data-en="CONFIGURATION">КОНФИГУРАЦИЯ</p><h2 id="rules-title" data-en="Draft rules">Черновик правил</h2></div><span class="pill subtle" id="revision">#0</span></div>
+        <p class="annotation" data-en="The first matching rule determines the route. Editing the draft does not change your network.">Первое совпадение определяет маршрут. Правки черновика не меняют сеть.</p>
+        <div id="empty" class="empty"><p data-en="No rules yet">Правил пока нет</p><span data-en="Add your first rule or refresh the status.">Добавьте первое правило или обновите состояние.</span></div>
+        <div class="table-wrap" id="table" hidden>
+          <table><thead><tr><th data-en="Rule">Правило</th><th data-en="Interface">Интерфейс</th><th data-en="Actions">Действия</th></tr></thead><tbody id="rows"></tbody></table>
+        </div>
+        <div class="actions">
+          <button id="apply" class="primary" data-control disabled data-en="Apply">Применить</button>
+          <button id="preview" data-control disabled data-en="Preview">План</button>
+          <button id="refresh" data-control disabled data-en="Refresh">Обновить</button>
+          <button id="disable" class="danger" data-control disabled data-en="Disable">Отключить</button>
+        </div>
+        <p class="footnote" id="draft-status"></p>
+      </section>
+      <aside class="panel interfaces" aria-labelledby="if-title">
+        <div class="panel-head"><div><p class="eyebrow" data-en="SYSTEM">СИСТЕМА</p><h2 id="if-title" data-en="Interfaces">Интерфейсы</h2></div><span class="pill subtle" id="if-count">0</span></div>
+        <ul id="interface-list"></ul>
+        <p class="footnote" data-en="IPv4 and IPv6 indicate that the interface has a default route for that address family.">IPv4 / IPv6 указывают, что у интерфейса есть маршрут по умолчанию для этого семейства.</p>
+      </aside>
+    </div>
+    <section id="warnings" class="panel warnings" hidden><h2 data-en="Diagnostics">Диагностика</h2><ul id="warning-list"></ul></section>
+    <footer><span>SplitTun {{VERSION}} / Linux</span><span data-en="local interface · do not expose it to the internet">локальный интерфейс · не публикуйте его в интернете</span></footer>
+  </main>
+  <dialog id="about" aria-labelledby="about-title" aria-describedby="about-description">
+    <div class="dialog-body">
+      <div class="about-title"><span class="logo" aria-hidden="true">ST</span>
+        <div><p class="eyebrow" data-en="ABOUT">О ПРОГРАММЕ</p><h2 id="about-title">SplitTun <span>v{{VERSION}}</span></h2></div>
+      </div>
+      <p class="annotation" id="about-description" data-en="Choose a primary interface and direct access to local networks for apps and groups. SplitTun uses existing interfaces and does not replace your VPN client.">Выбирайте основной выход и прямой доступ к локальным сетям для приложений и групп. SplitTun использует уже настроенные интерфейсы и не заменяет VPN-клиент.</p>
+      <dl>
+        <div><dt data-en="Build">Сборка</dt><dd>Linux · {{ARCH}}</dd></div>
+        <div><dt data-en="DEB package">Пакет DEB</dt><dd>{{DEB_ARCH}}</dd></div>
+        <div><dt data-en="Routing">Маршрутизация</dt><dd>cgroup v2 · nftables</dd></div>
+        <div><dt>DNS</dt><dd data-en="System">Системный</dd></div>
+      </dl>
+      <div class="actions"><code>splittun --help</code><button class="primary" id="about-close" autofocus data-en="Close">Закрыть</button></div>
+    </div>
+  </dialog>
+  <dialog id="editor">
+    <form id="rule-form">
+      <p class="eyebrow" data-en="ROUTING RULE">ПРАВИЛО МАРШРУТИЗАЦИИ</p><h2 id="editor-title" data-en="New rule">Новое правило</h2>
+      <label data-en="Name">Имя<input id="name" maxlength="60" required autocomplete="off"></label>
+      <label data-en="Type">Тип<select id="kind"><option value="network" data-en="IPv4 / IPv6 network">Сеть IPv4 / IPv6</option><option value="domain" data-en="Domain">Домен</option><option value="app" data-en="App / cgroup v2">Приложение / cgroup v2</option></select></label>
+      <label data-en="Value">Значение<input id="value" maxlength="512" required autocomplete="off" spellcheck="false"></label>
+      <p class="footnote" id="value-help"></p>
+      <label data-en="Interface">Интерфейс<select id="target" required></select></label>
+      <label class="checkbox"><input type="checkbox" id="enabled" checked> <span data-en="Enabled">Включено</span></label>
+      <p role="alert" class="error" id="editor-error"></p>
+      <div class="actions"><button type="submit" class="primary" id="save" data-en="Save draft">Сохранить черновик</button><button type="button" id="cancel-edit" data-en="Cancel">Отмена</button></div>
+    </form>
+  </dialog>
+  <dialog id="profile-editor">
+    <form id="profile-form">
+      <p class="eyebrow" data-en="APP NETWORKS">СЕТИ ПРИЛОЖЕНИЯ</p>
+      <h2 id="profile-title"></h2>
+      <label data-en="Profile">Профиль<select id="profile-group"></select></label>
+      <label data-en="Primary interface">Основной выход<select id="profile-main" required></select></label>
+      <fieldset class="direct-box"><legend data-en="Direct access">Напрямую</legend><div id="profile-networks" class="direct-list"></div></fieldset>
+      <p class="annotation" id="profile-note"></p>
+      <p class="footnote" data-en="DNS: system. Selecting networks changes routing without blocking access through the primary interface.">DNS: системный. Выбор сетей меняет маршрут, а не запрещает доступ через основной выход.</p>
+      <p role="alert" class="error" id="profile-error"></p>
+      <div class="actions"><button class="primary" id="profile-save" type="submit" data-en="Save draft">Сохранить черновик</button><button id="profile-cancel" type="button" data-en="Cancel">Отмена</button></div>
+    </form>
+  </dialog>
+  <dialog id="group-editor">
+    <form id="group-form">
+      <p class="eyebrow" data-en="APP GROUP">ГРУППА ПРИЛОЖЕНИЙ</p><h2 id="group-title" data-en="New group">Новая группа</h2>
+      <label data-en="Name">Имя<input id="group-name" maxlength="40" required autocomplete="off" placeholder="Amnezia + LAN"></label>
+      <label data-en="Primary interface">Основной выход<select id="group-interface" required></select></label>
+      <p class="footnote" data-en="DNS: system. Subnets on the selected interfaces update automatically.">DNS: системный. Подсети выбранных интерфейсов обновляются автоматически.</p>
+      <fieldset class="direct-box"><legend data-en="Direct access">Доступны напрямую</legend><div id="group-networks" class="direct-list"></div>
+        <details><summary data-en="Advanced: fixed subnets">Дополнительно: фиксированные подсети</summary>
+        <label data-en="Other networks, comma-separated">Другие сети, через запятую<input id="group-other" autocomplete="off" spellcheck="false" placeholder="192.168.50.0/24@eth0"></label>
+        </details>
+      </fieldset>
+      <p role="alert" class="error" id="group-error"></p>
+      <div class="actions"><button type="submit" class="primary" id="group-save" data-en="Save draft">Сохранить черновик</button><button type="button" id="group-cancel" data-en="Cancel">Отмена</button><button type="button" class="danger" id="group-delete" data-en="Delete group">Удалить группу</button></div>
+    </form>
+  </dialog>
+  <dialog id="plan"><div class="dialog-body"><p class="eyebrow" data-en="PREVIEW">ПРЕДПРОСМОТР</p><h2 data-en="Routing plan">План маршрутизации</h2><p class="annotation" data-en="No network changes have been made.">Никаких изменений сети не выполнено.</p><ul id="plan-warnings"></ul><pre id="plan-text"></pre><button id="close-plan" data-en="Close">Закрыть</button></div></dialog>
+  <dialog id="confirm"><div class="dialog-body"><p class="eyebrow" data-en="CONFIRMATION">ПОДТВЕРЖДЕНИЕ</p><h2 id="confirm-title"></h2><p class="annotation" id="confirm-text"></p><div class="actions"><button id="cancel-confirm" autofocus data-en="Cancel">Отмена</button><button class="primary" id="accept" data-en="Confirm">Подтвердить</button></div></div></dialog>
+</body>
+</html>
