@@ -247,9 +247,15 @@ v4=198.51.100.13
 v6='[2001:db8:ffff::10]'
 main_routes() { ip -4 route show table main; ip -6 route show table main; }
 original=$(main_routes)
+has_events=0
+if splittun events --help >/dev/null 2>&1; then
+    has_events=1
+    [[ $(splittun events --json) == '[]' ]]
+fi
 for round in {1..10}; do
     ip route del default via 10.52.0.2 dev vpn0 table 1001
     ip -6 route del default via 2001:db8:52::2 dev vpn0 table 1001
+    if (( round > 1 && round < 10 )); then splittun refresh >/dev/null; fi
     await_exit "backup: wan0"
     before=$(received lan)
     [[ $(in_app "$v4") == lan && $(in_app "$v6") == lan ]]
@@ -258,6 +264,7 @@ for round in {1..10}; do
     check_banks 1
     ip route add default via 10.52.0.2 dev vpn0 table 1001
     ip -6 route add default via 2001:db8:52::2 dev vpn0 table 1001
+    if (( round > 1 && round < 10 )); then splittun refresh >/dev/null; fi
     await_exit "primary: vpn0"
     before=$(received vpn)
     [[ $(in_app "$v4") == vpn && $(in_app "$v6") == vpn ]]
@@ -267,6 +274,14 @@ for round in {1..10}; do
     [[ $(main_routes) == "$original" ]]
     echo "PASS: failover and failback cycle $round, dual stack, counters, LAN, rules and main routes"
 done
+if (( has_events )); then
+    history=$(splittun events --json --limit 20 --group Work)
+    [[ $history == *'"sequence": 20,'*'"sequence": 1,'* ]]
+    [[ $(grep -c '"reason": "route_missing"' <<<"$history") == 10 ]]
+    [[ $(grep -c '"reason": "primary_restored"' <<<"$history") == 10 ]]
+    [[ $(grep -Ec '"timestamp": "[0-9-]+T[0-9:.]+Z"' <<<"$history") == 20 ]]
+    echo 'PASS: ten recorded route losses, ten restorations with UTC timestamps, no duplicate transitions'
+fi
 # Drop the SYN in the peer without removing any route.
 ip netns exec vpn nft 'add chain inet observe silent { type filter hook input priority 1; policy accept; }'
 ip netns exec vpn nft 'add rule inet observe silent ip daddr 198.51.100.13 tcp dport 8088 drop'
@@ -276,6 +291,7 @@ if in_app "$v4" >/dev/null 2>&1; then exit 1; fi
 splittun refresh >/dev/null
 trace_app "$v4" | grep -F '"kernel_interface": "vpn0"' >/dev/null
 await_exit "primary: vpn0"
+if (( has_events )); then [[ $(splittun events --json --limit 20 --group Work) == "$history" ]]; fi
 ip netns exec vpn nft flush chain inet observe silent
 [[ $(in_app "$v4") == vpn ]]
 echo 'PASS: silent server, route retained, no automatic failover'

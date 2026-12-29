@@ -91,6 +91,23 @@ desktop '{"op":"list"}' | jq -e '[.data[] | select(.active_group=="Группа 
 "$binary" networks | grep "$iface" >/dev/null
 "$binary" group-save 'Группа A' "$iface" --allow direct1 >/dev/null
 "$binary" status | jq -e '.active.groups[0].direct!=.draft.groups[0].direct' >/dev/null
+"$binary" group-save 'Группа A' missing0 --allow direct1 --backup missing1 >/dev/null
+"$binary" apply | jq -e '.exits["Группа A"].mode=="blocked" and .exit_reasons["Группа A"]=="backup_unavailable" and (.waiting|length)>=2' >/dev/null
+"$binary" group-save 'Группа A' missing0 --allow direct1 --on-loss system >/dev/null
+"$binary" apply >/dev/null
+"$binary" group-save 'Группа A' "$iface" --allow direct1 --on-loss block >/dev/null
+cp "$tmp/state.json" "$tmp/before-events"
+"$binary" --lang en connections | grep 'waiting for launch' >/dev/null
+"$binary" --lang ru connections | grep 'ожидает запуска' >/dev/null
+"$binary" --lang en events --group 'Группа A' --limit 1 | grep 'blocked → system routes' >/dev/null
+"$binary" --lang ru events --limit 1 | grep 'заблокировано → системные маршруты' >/dev/null
+"$binary" events --limit 1 --json | jq -e '.[0] | .previous.mode=="blocked" and .new.mode=="system" and .reason=="link_down" and (.timestamp|endswith("Z"))' >/dev/null
+curl -fsS "${auth[@]}" -d '{"op":"events","limit":20,"group":"Группа A"}' "$api" |
+    jq -e '.type=="events" and .data[0].reason=="link_down" and (.data[0]|keys|length)==6' >/dev/null
+if "$binary" --lang en route splittun-test-a.desktop 192.0.2.9 2>"$tmp/lookup"; then exit 1; fi
+grep -q 'Waiting for the application' "$tmp/lookup"
+cmp "$tmp/before-events" "$tmp/state.json"
+echo 'PASS: real event RPC, CLI EN/RU, waiting and read-only diagnostics with a distinct draft'
 "$binary" disable >/dev/null
 "$binary" config | jq -e '[.rules[]|select(.group=="Группа A" and (.direct|length)==1)]|length==2' >/dev/null
 "$binary" group-save 'Группа A' "$iface" >/dev/null

@@ -39,3 +39,10 @@ if "$bin" group-save Lab @Office --backup "$dev" >/dev/null 2>&1; then exit 1; f
 "$bin" group-save Lab @Office --on-loss block >/dev/null
 "$bin" config | jq -e '.groups[0] | has("fallback") | not' >/dev/null
 echo 'PASS: CLI aliases, backup validation, explicit system and default block'
+for n in 0 21; do
+    if "$bin" events --limit "$n" >/dev/null 2>&1; then exit 1; fi
+done
+"$bin" events --limit 20 --json | jq -e '.==[]' >/dev/null
+"$bin" --lang en events | grep -F 'history resets on daemon restart' >/dev/null
+"$bin" --lang ru events | grep -F 'журнал очищается при перезапуске' >/dev/null
+echo 'PASS: localized empty history, JSON and bounds'

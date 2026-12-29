@@ -149,6 +149,25 @@ impl ExitEvent {
     }
 }
 
+pub fn route_summary(route: &serde_json::Value) -> String {
+    if route["decision"] == "blocked" || route["egress_guard"] == "mismatch" {
+        tr!("Заблокировано политикой", "Blocked by policy").into()
+    } else if route["demo"] == true {
+        tr!(
+            "Деморежим: поиск в ядре не выполнялся",
+            "Demo: no kernel lookup performed"
+        )
+        .into()
+    } else if let Some(dev) = route["kernel_interface"].as_str() {
+        tfmt!(
+            "Маршрут найден: {dev}. Связь с узлом не проверялась.",
+            "Route found: {dev}. Remote reachability not tested."
+        )
+    } else {
+        tr!("Ошибка поиска маршрута ядра", "Kernel route lookup failed").into()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {

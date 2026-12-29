@@ -513,10 +513,59 @@ function describeGroup(g) {
     g.fallback==="system" ? t("при обрыве: системная сеть","on loss: system routes") : t("при обрыве: блокировка","on loss: block");
   return t("Через ", "Via ") + targetLabel(g.interface) + (g.direct?.length ? t(", напрямую: ", ", direct: ") + g.direct.map(networkLabel).join(", ") : "") + " · " + loss;
 }
-function exitLabel(exit) {
+function exitLabel(exit, active = true) {
   if (!exit) return "";
   const kind = {primary:t("основной","primary"),backup:t("резерв","backup"),system:t("системная сеть","system routes"),blocked:t("заблокировано","blocked")};
-  return t("Активный выход: ","Active exit: ") + kind[exit.mode] + (exit.interface ? " · " + exit.interface : "");
+  return (active ? t("Активный выход: ","Active exit: ") : "") + kind[exit.mode] + (exit.interface ? " · " + exit.interface : "");
+}
+function reasonLabel(reason) {
+  const reasons = {
+    primary_ready:t("есть основной маршрут","primary route available"),
+    primary_restored:t("основной маршрут восстановлен","primary route restored"),
+    link_down:t("основной интерфейс выключен или отсутствует","primary link down or missing"),
+    route_missing:t("нет подходящего основного маршрута","required primary route missing"),
+    gateway_offlink:t("основной шлюз вне локальной сети","primary gateway off-link"),
+    backup_unavailable:t("нет маршрута через основной и резервный выходы","no usable primary or backup route")
+  };
+  return Object.hasOwn(reasons,reason) ? reasons[reason] : t("причина неизвестна","reason unknown");
+}
+function groupDiagnostics(card, name) {
+  const exit = state.exits?.[name], reason = state.exit_reasons?.[name];
+  if (exit?.mode) {
+    const message = [exitLabel(exit), reason && reasonLabel(reason),
+      t("Связь с узлом не проверялась.", "Remote reachability not tested.")];
+    card.append(el("p",message.filter(Boolean).join(" · "),exit.mode==="primary" ? "detail" : "detail outside"));
+  }
+  for (const index of state.waiting ?? []) {
+    const rule = state.active?.rules?.[index];
+    if (rule?.group === name) card.append(el("p", rule.name + t(": ожидает запуска или обновления cgroup", ": waiting for launch or cgroup refresh"), "detail"));
+  }
+  if (!reason && exit?.mode) {
+    card.append(el("p", t("Обновите службу для просмотра причин и журнала.", "Update the daemon for reasons and history."), "detail"));
+    return;
+  }
+  const output = el("div", "", "detail");
+  output.setAttribute("aria-live", "polite");
+  const button = commandButton(t("История", "History"), t("История группы ", "History of group ") + name, async () => {
+    if (output.childElementCount) {
+      output.replaceChildren();
+      return;
+    }
+    button.disabled = true;
+    try {
+      const page = await rpc({op:"events", group:name, limit:20});
+      output.append(el("p",t("Последние 20 смен · UTC · журнал очищается при перезапуске службы.",
+        "Latest 20 changes · UTC · history resets on daemon restart.")));
+      if (!page.length) output.append(el("p", t("Нет записей", "No entries")));
+      for (const e of page) {
+        output.append(el("p", "#" + e.sequence + " · " + e.timestamp + " · " +
+          exitLabel(e.previous,false) + " → " + exitLabel(e.new,false) + " · " + reasonLabel(e.reason)));
+      }
+    } catch (error) {
+      output.append(el("p", t("Журнал недоступен: ", "History unavailable: ") + error.message));
+    } finally { button.disabled = false; }
+  });
+  card.append(button, output);
 }
 function mainOptions(menu, value) {
   const names = state.interfaces.filter(i=>i.kind!=="veth").map(i=>i.name);
@@ -576,7 +625,8 @@ $("route-check").addEventListener("click",async()=>{
       r.kernel_interface && t("ядро: ","kernel: ")+r.kernel_interface,
       r.gateway && t("шлюз: ","gateway: ")+r.gateway,
       r.egress_guard==="mismatch" && t("выход не совпал, трафик блокируется","egress mismatch, traffic blocked"),
-      r.lookup==="unavailable" && t("маршрут ядра не подтверждён","kernel route unconfirmed")].filter(Boolean).join(" · ");
+      r.kernel_interface && r.egress_guard!=="mismatch" && t("маршрут найден, связь с узлом не проверялась","route found, remote reachability not tested"),
+      r.lookup==="unavailable" && t("ошибка поиска маршрута ядра","kernel route lookup failed")].filter(Boolean).join(" · ");
   } catch(error){if(app===profileApp)out.textContent=error.message;}
   finally{$("route-check").disabled=false;}
 });
@@ -608,7 +658,8 @@ function groupChanged(group) {
 }
 function renderGroups() {
   const groups = state.draft.groups ?? [];
-  $("groups-empty").hidden = groups.length > 0;
+  const removed = (state.active?.groups ?? []).filter(a => !groups.some(g => g.name === a.name));
+  $("groups-empty").hidden = groups.length + removed.length > 0;
   $("groups").replaceChildren(...groups.map(g => {
     const card = el("article", "", "group-card"), members = el("ul"), actions = el("div", "", "actions");
     const items = apps.filter(a => a.draft_group === g.name);
@@ -629,12 +680,17 @@ function renderGroups() {
         $("apps-title").scrollIntoView({behavior: "smooth"});
       }, busy || appsBusy),
       commandButton(t("Изменить", "Edit"), t("Изменить группу ", "Edit group ") + g.name, () => groupForm(g), busy || appsBusy));
-    card.append(el("h3", g.name), el("span", describeGroup(g), "detail"));
-    const exit = state.exits?.[g.name];
-    if (exit?.mode) card.append(el("p",exitLabel(exit),exit.mode==="primary" ? "detail" : "detail outside"));
+    card.append(el("h3", g.name), el("span", t("Черновик: ", "Draft: ") + describeGroup(g), "detail"));
+    groupDiagnostics(card, g.name);
     card.append(members, actions);
     return card;
   }));
+  for (const g of removed) {
+    const card = el("article", "", "group-card");
+    card.append(el("h3", g.name), el("p", t("Удалена в черновике", "Removed in draft"), "detail"));
+    groupDiagnostics(card, g.name);
+    $("groups").append(card);
+  }
 }
 async function launchGroup(name) {
   appsBusy = true; render();

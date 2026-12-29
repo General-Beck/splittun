@@ -45,6 +45,17 @@ enum CliCommand {
     },
     #[command(about=tr!("Состояние подключений и выбранные выходы групп","Connection status and effective group exits"))]
     Connections,
+    #[command(about=tr!("Смены выхода с запуска службы, сначала новые","Exit changes since daemon start, newest first"))]
+    Events {
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u8).range(1..=20), help=tr!("Число записей (1–20)", "Number of entries (1–20)"))]
+        limit: u8,
+        #[arg(long, help=tr!("Только указанная группа", "Only this group"))]
+        group: Option<String>,
+        #[arg(long, help=tr!("Раньше указанного номера", "Before this sequence number"))]
+        before: Option<u64>,
+        #[arg(long, help=tr!("Вывести массив JSON", "Print a JSON array"))]
+        json: bool,
+    },
     #[command(about=tr!("Проверить маршрут приложения к IP без отправки пакетов","Look up an app route to an IP without sending traffic"))]
     Route {
         app: String,
@@ -379,6 +390,13 @@ fn main() -> Result<()> {
         }),
         CliCommand::Connections => {
             let s = service::status(socket)?;
+            println!(
+                "{}",
+                tr!(
+                    "Интерфейсы · имена из черновика",
+                    "Interfaces · draft labels"
+                )
+            );
             for i in &s.interfaces {
                 println!(
                     "{} | {} | {} | IPv4 {} | IPv6 {}",
@@ -402,8 +420,34 @@ fn main() -> Result<()> {
                     tr!("отсутствует", "absent")
                 );
             }
-            for (name, exit) in s.exits {
-                println!("{name} → {}", exit.label());
+            for line in service::diagnostics(socket, &s) {
+                println!("{line}");
+            }
+            Ok(())
+        }
+        CliCommand::Events {
+            limit,
+            group,
+            before,
+            json,
+        } => {
+            let page = service::events(socket, limit.into(), group, before)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&page)?);
+            } else {
+                println!(
+                    "{}",
+                    tr!(
+                        "Смены выхода · UTC · журнал очищается при перезапуске службы",
+                        "Exit changes · UTC · history resets on daemon restart"
+                    )
+                );
+                if page.is_empty() {
+                    println!("{}", tr!("Нет записей", "No entries"));
+                }
+                for event in page {
+                    println!("{}", event.label());
+                }
             }
             Ok(())
         }
@@ -414,7 +458,13 @@ fn main() -> Result<()> {
                 desktop::path_for(&app)
             };
             match service::rpc(socket, Request::Route { path, address })? {
-                Response::Route(v) => println!("{}", serde_json::to_string_pretty(&v)?),
+                Response::Route(v) => {
+                    use std::io::IsTerminal;
+                    if std::io::stderr().is_terminal() {
+                        eprintln!("{}", route_summary(&v));
+                    }
+                    println!("{}", serde_json::to_string_pretty(&v)?);
+                }
                 _ => bail!(tr!("Неверный ответ службы", "Unexpected service response")),
             }
             Ok(())

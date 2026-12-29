@@ -81,6 +81,15 @@ enum Mode {
         lines: Vec<String>,
         offset: usize,
     },
+    Diagnostics {
+        lines: Vec<String>,
+        offset: usize,
+    },
+    Trace {
+        path: String,
+        address: String,
+        result: String,
+    },
     Interfaces {
         offset: usize,
     },
@@ -299,8 +308,8 @@ impl Ui {
                         Color::Grey,
                         false,
                         tr!(
-                            "  g приложения  i сеть  p план  a применить  x отключить  r обновить  q выход",
-                            "  g apps  i network  p preview  a apply  x disable  r refresh  q quit"
+                            "  h выходы  t маршрут  g приложения  i сеть  p план  a вкл  x выкл  r обновить  q выход",
+                            "  h exits  t route  g apps  i network  p preview  a apply  x disable  r refresh  q quit"
                         ),
                     )?;
                 }
@@ -392,16 +401,49 @@ impl Ui {
                     tr!("  ↑↓ прокрутка  Esc назад", "  ↑↓ scroll  Esc back"),
                 )?;
             }
-            Mode::Preview { lines, offset } => {
+            Mode::Trace {
+                path,
+                address,
+                result,
+            } => {
                 l(
                     out,
                     3,
                     Color::Cyan,
                     true,
                     tr!(
-                        "  ПЛАН / БЕЗ ИЗМЕНЕНИЙ СЕТИ",
-                        "  PREVIEW / NO NETWORK CHANGES"
+                        "  МАРШРУТ · ДЕЙСТВУЮЩАЯ ПОЛИТИКА",
+                        "  ROUTE · ACTIVE POLICY"
                     ),
+                )?;
+                l(out, 4, Color::White, false, path)?;
+                l(out, 5, Color::White, true, &format!("IP: {address}_"))?;
+                l(out, 6, Color::Yellow, false, result)?;
+                l(
+                    out,
+                    h - 3,
+                    Color::Grey,
+                    false,
+                    tr!(
+                        "  Enter поиск без отправки пакетов  Esc назад",
+                        "  Enter lookup without sending packets  Esc back"
+                    ),
+                )?;
+            }
+            Mode::Preview { lines, offset } | Mode::Diagnostics { lines, offset } => {
+                l(
+                    out,
+                    3,
+                    Color::Cyan,
+                    true,
+                    if matches!(self.mode, Mode::Diagnostics { .. }) {
+                        tr!("  ВЫХОДЫ И ПОСЛЕДНИЕ СМЕНЫ", "  EXITS AND LAST CHANGES")
+                    } else {
+                        tr!(
+                            "  ПЛАН / БЕЗ ИЗМЕНЕНИЙ СЕТИ",
+                            "  PREVIEW / NO NETWORK CHANGES"
+                        )
+                    },
                 )?;
                 for (i, s) in lines.iter().skip(*offset).take(h - 8).enumerate() {
                     l(out, i + 4, Color::White, false, s)?;
@@ -713,11 +755,13 @@ impl Ui {
             for n in (first..=groups.len()).take(visible) {
                 let label = match groups.get(n) {
                     Some(g) => format!(
-                        "{} → {}{} · {} · {}",
+                        "{}: {} → {}{} · {} · {}: {}",
+                        tr!("Черновик", "Draft"),
                         g.name,
                         self.state.state.draft.label(&g.interface),
                         plus(&g.direct),
                         g.fallback.label(),
+                        tr!("Активно", "Active"),
                         self.state
                             .exits
                             .get(&g.name)
@@ -891,6 +935,54 @@ impl Ui {
                     self.row += 1;
                 }
                 KeyCode::Char('p') => self.request(socket, Request::Preview)?,
+                KeyCode::Char('h') => {
+                    self.state = service::status(socket)?;
+                    self.mode = Mode::Diagnostics {
+                        lines: service::diagnostics(socket, &self.state),
+                        offset: 0,
+                    };
+                }
+                KeyCode::Char('t') => {
+                    let rule = draft
+                        .rules
+                        .get(self.row)
+                        .filter(|r| r.kind == Kind::App)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(tr!(
+                                "Выберите правило приложения",
+                                "Select an app rule"
+                            ))
+                        })?;
+                    let index = self
+                        .state
+                        .state
+                        .active
+                        .as_ref()
+                        .and_then(|c| {
+                            c.rules.iter().position(|r| {
+                                r.enabled && r.kind == Kind::App && r.value == rule.value
+                            })
+                        })
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(tr!(
+                                "Нет действующего правила приложения",
+                                "No active app rule"
+                            ))
+                        })?;
+                    self.mode = Mode::Trace {
+                        path: rule.value.clone(),
+                        address: String::new(),
+                        result: if self.state.waiting.contains(&index) {
+                            tr!(
+                                "Ожидает запуска или обновления cgroup",
+                                "Waiting for launch or cgroup refresh"
+                            )
+                            .into()
+                        } else {
+                            String::new()
+                        },
+                    };
+                }
                 KeyCode::Char('i') => self.mode = Mode::Interfaces { offset: 0 },
                 KeyCode::Char('g') => {
                     let target = self
@@ -1024,7 +1116,43 @@ impl Ui {
                     crate::about::description().lines().count(),
                 ),
             },
-            Mode::Preview { offset, lines } => {
+            Mode::Trace {
+                path,
+                address,
+                result,
+            } => match key.code {
+                KeyCode::Esc => self.mode = Mode::List,
+                KeyCode::Backspace => {
+                    address.pop();
+                    result.clear();
+                }
+                KeyCode::Char(c)
+                    if address.len() < 45 && (c.is_ascii_hexdigit() || matches!(c, ':' | '.')) =>
+                {
+                    address.push(c);
+                    result.clear();
+                }
+                KeyCode::Enter => {
+                    *result = match address.parse() {
+                        Err(_) => tr!("Укажите IP-адрес", "Enter an IP address").into(),
+                        Ok(address) => match service::rpc(
+                            socket,
+                            Request::Route {
+                                path: path.clone(),
+                                address,
+                            },
+                        ) {
+                            Ok(Response::Route(v)) => route_summary(&v),
+                            Ok(_) => {
+                                tr!("Неверный ответ службы", "Invalid service response").into()
+                            }
+                            Err(e) => format!("{e:#}"),
+                        },
+                    };
+                }
+                _ => {}
+            },
+            Mode::Preview { offset, lines } | Mode::Diagnostics { offset, lines } => {
                 if key.code == KeyCode::Esc {
                     self.mode = Mode::List;
                 } else {
@@ -1500,6 +1628,67 @@ mod tests {
             warnings: vec![],
             networks: vec![],
         }
+    }
+
+    #[test]
+    fn exit_history_tui_read_only_diagnostics_in_both_languages() -> Result<()> {
+        let mut state = test_status();
+        state.state = serde_json::from_str(include_str!("../tests/state-0.11.json"))?;
+        state.installed = true;
+        state.exits.insert("Work".into(), Exit::Blocked);
+        state.waiting.push(0);
+        let mut ui = Ui {
+            state,
+            row: 0,
+            mode: Mode::List,
+            notice: String::new(),
+        };
+        let draft = ui.state.state.draft.clone();
+        for (en, blocked, waiting, found, error, old) in [
+            (
+                true,
+                "blocked",
+                "waiting for launch",
+                "Remote reachability not tested",
+                "lookup failed",
+                "Update the daemon",
+            ),
+            (
+                false,
+                "заблокировано",
+                "ожидает запуска",
+                "Связь с узлом не проверялась",
+                "Ошибка поиска",
+                "Обновите службу",
+            ),
+        ] {
+            crate::i18n::with_language(en, || -> Result<()> {
+                let lines = service::diagnostics(Path::new(""), &ui.state).join("\n");
+                for expected in [blocked, waiting, old, "Draft LAN"] {
+                    assert!(lines.contains(expected), "{lines}");
+                }
+                assert!(
+                    route_summary(&serde_json::json!({"kernel_interface":"vpn0"})).contains(found)
+                );
+                assert!(
+                    route_summary(&serde_json::json!({"lookup":"unavailable"})).contains(error)
+                );
+                ui.on_key(
+                    Path::new(""),
+                    KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE),
+                )?;
+                assert!(
+                    matches!(&ui.mode, Mode::Trace { result, .. } if result.to_lowercase().contains(waiting))
+                );
+                ui.on_key(
+                    Path::new(""),
+                    KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+                )?;
+                assert_eq!(ui.state.state.draft, draft);
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     #[test]

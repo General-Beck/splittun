@@ -219,6 +219,89 @@ pub fn status(path: &Path) -> Result<Status> {
     }
 }
 
+/// Present the installed plan, never recompute a choice from client observations.
+pub fn diagnostics(socket: &Path, status: &Status) -> Vec<String> {
+    let mut lines = vec![
+        tr!(
+            "Действующая политика · связь с узлом не проверялась",
+            "Active policy · remote reachability not tested"
+        )
+        .into(),
+    ];
+    if status.state.active.is_none() {
+        lines.push(tr!("Политика выключена", "Policy disabled").into());
+    } else if !status.installed {
+        lines.push(
+            tr!(
+                "Установка политики не подтверждена",
+                "Policy installation unconfirmed"
+            )
+            .into(),
+        );
+    }
+    for (name, exit) in &status.exits {
+        lines.push(format!("{name} → {}", exit.label()));
+        if let Some(reason) = status.exit_reasons.get(name) {
+            lines.push(format!("  {}", reason.label()));
+            match events(socket, 1, Some(name.clone()), None) {
+                Ok(page) => {
+                    if let Some(event) = page.first() {
+                        lines.push(tfmt!(
+                            "  Смена #{} · {}",
+                            "  Change #{} · {}",
+                            event.sequence,
+                            event.timestamp
+                        ));
+                        lines.push(format!(
+                            "  {} → {}",
+                            event.previous.label(),
+                            event.new.label()
+                        ));
+                        lines.push(format!("  {}", event.reason.label()));
+                    }
+                }
+                Err(_) => lines.push(tr!("  Журнал недоступен", "  History unavailable").into()),
+            }
+        } else {
+            lines.push(
+                tr!(
+                    "  Обновите службу для просмотра причин и журнала",
+                    "  Update the daemon for reasons and history"
+                )
+                .into(),
+            );
+        }
+    }
+    if let Some(active) = &status.state.active {
+        for &index in &status.waiting {
+            if let Some(rule) = active.rules.get(index) {
+                lines.push(tfmt!(
+                    "{}: ожидает запуска или обновления cgroup",
+                    "{}: waiting for launch or cgroup refresh",
+                    rule.name
+                ));
+            }
+        }
+    }
+    lines.push(
+        tr!(
+            "Журнал очищается при перезапуске службы.",
+            "History resets on daemon restart."
+        )
+        .into(),
+    );
+    lines.push(tfmt!("Черновик #{}", "Draft #{}", status.state.revision));
+    for g in &status.state.draft.groups {
+        lines.push(format!(
+            "  {}: {} · {}",
+            g.name,
+            status.state.draft.label(&g.interface),
+            g.fallback.label()
+        ));
+    }
+    lines
+}
+
 fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     let file = match File::open(path) {
         Ok(file) => file,
@@ -1167,6 +1250,27 @@ mod tests {
             request,
         };
         assert!(encode(&envelope, MAX_REQUEST).is_err());
+    }
+
+    #[test]
+    fn exit_history_older_daemon_returns_localized_restart_hint() {
+        let file = Fixture::new();
+        let socket = file.0.with_extension("sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut conn, _) = listener.accept().unwrap();
+                let value: serde_json::Value = read_json(&conn, MAX_REQUEST).unwrap();
+                assert_eq!(value["op"], "events");
+                let error = Response::Error("unknown variant `events`, expected `status`".into());
+                conn.write_all(&reply_bytes(error).unwrap()).unwrap();
+            }
+        });
+        for (en, hint) in [(true, "restart"), (false, "перезапустите")] {
+            let error = i18n::with_language(en, || events(&socket, 20, None, None)).unwrap_err();
+            assert!(error.to_string().contains(hint));
+        }
+        server.join().unwrap();
     }
 
     #[test]

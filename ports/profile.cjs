@@ -10,16 +10,21 @@ const group={name:"Full",interface:"vpn0",direct:names.slice(0,3).map(i=>({inter
 const app={id:"test.desktop",name:"Test app",draft_interface:group.interface,active_interface:group.interface,draft_group:"Full",active_group:"Full",draft_direct:group.direct,active_direct:group.direct};
 const cfg={rules:[{kind:"app",interface:group.interface,group:group.name,direct:group.direct,value:"/a.slice",name:"test",enabled:true}],groups:[group]};
 const state={revision:8,mode:"live",installed:true,draft:structuredClone(cfg),active:cfg,warnings:[],interfaces:names.map((name,i)=>({name,kind:i==0?"ethernet":"bridge",up:i!=3,ipv4:[],ipv6:[],default4:i==4})),networks:names.slice(0,3).map((name,i)=>({interface:name,network:"10.0."+i+".0/24"}))};
-let last, failList = false, saveResult, launched;
+let last, failList = false, saveResult, launched, lookupFailed = false;
 const items = [app], requests = [];
 w.fetch=async (url,options)=>{
  const q=JSON.parse(options.body);
  requests.push([q.op, options.headers["Accept-Language"]]);
+ if(q.op==="events"){
+   assert.equal(q.group,"Full");assert.equal(q.limit,20);
+   return {ok:true,json:async()=>({type:"events",data:[{sequence:42,timestamp:"2026-12-29T17:00:00.000Z",previous:{mode:"primary",interface:"vpn0"},new:{mode:"backup",interface:"lan0"},reason:"route_missing"}]})};
+ }
  if(q.op==="list" && failList) return {ok:false,json:async()=>({type:"error",data:"list failed"})};
  if(q.op==="launch_group") launched=q.group;
  let data=({status:state,list:items,icons:{},startup:{apps:[],tray:true},gateways:[],trace:{destination:q.address,decision:"application",interface:"vpn0",kernel_interface:"vpn0"},
    launch_group:{launched:[app.name],waiting:[],failed:[]}})[q.op];
  if(["assign","save"].includes(q.op)){last=q;data=saveResult ?? state}
+ if(q.op==="trace" && lookupFailed) data={destination:q.address,decision:"application",lookup:"unavailable"};
  if(!data)throw Error(q.op);
  return {ok:true,json:async()=>({type:"ok",data:structuredClone(data)})};
 };
@@ -131,6 +136,26 @@ const checked=id=>fields(id).filter(b=>b.checked).map(b=>JSON.parse(b.value).int
  assert.equal(last.config.groups.at(-1).fallback.backup,"lan0");
  state.exits={Full:{mode:"backup",interface:"lan0"}};
  await refresh(); assert.match($("groups").textContent,/резерв · lan0/);
+ assert.match($("groups").textContent,/Обновите службу/);
+ state.exit_reasons={Full:"route_missing"};state.waiting=[0];
+ const start=requests.length;
+ const saved=structuredClone(state.draft);
+ for(const [lang,history,reason,waiting,found,error] of [
+    ["en","History of group","required primary route missing","waiting for launch","remote reachability not tested","lookup failed"],
+    ["ru","История группы","нет подходящего основного маршрута","ожидает запуска","связь с узлом не проверялась","ошибка поиска"]
+ ]){
+    await switchLanguage(lang);await refresh();
+    d.querySelector('#groups button[aria-label^="'+history+'"]').click();await tick();
+    for(const text of ["#42","17:00:00.000Z",reason,waiting]) assert($("groups").textContent.includes(text),text);
+    open();$("route-ip").value="192.0.2.9";$("route-check").click();await tick();
+    assert($("route-result").textContent.includes(found));
+    lookupFailed=true;$("route-check").click();await tick();
+    assert($("route-result").textContent.includes(error));lookupFailed=false;$("profile-cancel").click();
+ }
+ assert(!requests.slice(start).some(([op])=>["launch","launch_group","save","apply","assign"].includes(op)));
+ assert.deepEqual(state.draft,saved);
+ delete state.exit_reasons;delete state.waiting;
+ console.log("PASS: old daemon, localized group history, waiting, lookup failure and no launch or write");
  open(); $("route-ip").value="192.0.2.8";$("route-check").click();await tick();
  assert.match($("route-result").textContent,/192.0.2.8.*vpn0/);$("profile-cancel").click();
  delete state.exits;
