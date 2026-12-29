@@ -39,7 +39,7 @@ printf 'hosts: files dns\n' >/etc/nsswitch.conf
 
 export SPLITTUN_SOCKET=/run/splittun.sock
 start_daemon() {
-    systemd-socket-activate -l "$SPLITTUN_SOCKET" -- /usr/local/bin/splittun daemon --state /vm-splittun/state.json &
+    systemd-socket-activate -l "$SPLITTUN_SOCKET" -- "${1:-/usr/local/bin/splittun}" daemon --state /vm-splittun/state.json &
     daemon_pid=$!
     for _ in {1..60}; do [[ ! -S $SPLITTUN_SOCKET ]] || return 0; sleep .1; done
     return 1
@@ -165,6 +165,42 @@ splittun apply >/dev/null
 [[ $(fetch 198.51.100.11) == vpn ]]
 printf '%s\n' 'PASS: one network rule opens the LAN for every program'
 ip rule del pref 9990
+trace_app() { splittun route /app@demo.service "$1"; }
+check_banks() {
+    local family lines
+    for family in -4 -6; do
+        lines=$(ip "$family" rule show | grep -E '^80[0-9][0-9]:.*fwmark')
+        [[ $(printf '%s\n' "$lines" | grep -c fwmark) == "$1" ]]
+        [[ $(printf '%s\n' "$lines" | grep -Ec '^(8000|8064):') == 1 ]]
+    done
+}
+restart_with_saved_policy() {
+    local state
+    kill "$daemon_pid"
+    wait "$daemon_pid" || :
+    rm -f "$SPLITTUN_SOCKET"
+    if [[ $2 == restore ]]; then
+        busybox cp /vm-splittun/state-0.11.json /vm-splittun/state.json
+    fi
+    start_daemon "$1"
+    state=$(splittun status)
+    [[ $state == *'"revision": 113'* && $state == *'"installed": true'* ]]
+    [[ $state == *'"active": {'*'"Saved"'*'"Office"'*'"backup": "wan0"'*'10.51.0.0/24'* ]]
+    [[ $(splittun config) == *'"Pending"'*'"Draft LAN"'* ]]
+    [[ $(in_app 198.51.100.13) == vpn && $(fetch 198.51.100.13) == lan ]]
+    [[ $(in_app 10.51.0.2) == lan ]]
+    trace_app 10.51.0.2 | grep -F '"decision": "direct"' >/dev/null
+    check_banks 2
+    echo "PASS: $("$1" --version) restored active not draft ($2), revision, aliases, direct, backup and single rule bank"
+}
+restart_with_saved_policy /usr/local/bin/splittun restore
+restart_with_saved_policy /usr/local/bin/splittun restart
+if [[ -x /vm-splittun/previous ]]; then
+    restart_with_saved_policy /vm-splittun/previous restore
+    restart_with_saved_policy /usr/local/bin/splittun restart
+else
+    echo 'SKIP: no previous DEB supplied for network rollback'
+fi
 # Primary and backup lead to different HTTP peers with the same address.
 cat >/vm-splittun/fallback.json <<'RULES'
 {"connections":{"vpn0":"Office","wan0":"Home"},"groups":[{"name":"Work","interface":"vpn0","fallback":{"backup":"wan0"},"direct":[{"interface":"wan0"}]}],
@@ -172,10 +208,19 @@ cat >/vm-splittun/fallback.json <<'RULES'
 RULES
 splittun import /vm-splittun/fallback.json >/dev/null
 splittun apply >/dev/null
-trace_app() { splittun route /app@demo.service "$1"; }
+uptime_cs() {
+    local now rest
+    read -r now rest </proc/uptime
+    echo "$((10#${now%.*} * 100 + 10#${now#*.}))"
+}
 await_exit() {
+    local start
+    start=$(uptime_cs)
     for _ in {1..28}; do
-        if splittun connections | grep -F "Work" | grep -F "$1" >/dev/null; then return; fi
+        if splittun connections | grep -F "Work → $1" >/dev/null; then
+            echo "Work → $1 in $(( $(uptime_cs) - start )) centiseconds"
+            return
+        fi
         sleep .5
     done
     splittun connections; return 1
@@ -183,21 +228,101 @@ await_exit() {
 [[ $(in_app 198.51.100.13) == vpn && $(fetch 198.51.100.13) == lan ]]
 trace_app 198.51.100.13 | grep -F '"kernel_interface": "vpn0"' >/dev/null
 trace_app 10.51.0.2 | grep -F '"decision": "direct"' >/dev/null
+# Count only new external connections, not late ACKs or direct LAN traffic.
+for peer in lan vpn; do
+    ip netns exec "$peer" nft 'add table inet observe; add chain inet observe http { type filter hook input priority 0; policy accept; }'
+    ip netns exec "$peer" nft 'add rule inet observe http ip daddr 198.51.100.13 tcp dport 8088 tcp flags & syn == syn counter'
+    ip netns exec "$peer" nft 'add rule inet observe http ip6 daddr 2001:db8:ffff::10 tcp dport 8088 tcp flags & syn == syn counter'
+done
+received() {
+    ip netns exec "$1" nft list chain inet observe http | busybox awk '/counter packets/ {n+=$(NF-2)} END {print n+0}'
+}
+must_block() {
+    local lan vpn
+    lan=$(received lan); vpn=$(received vpn)
+    if in_app "$1" >/dev/null 2>&1; then echo "FAIL: unexpected connection to $1"; exit 1; fi
+    [[ $(received lan) == "$lan" && $(received vpn) == "$vpn" ]]
+}
+v4=198.51.100.13
+v6='[2001:db8:ffff::10]'
+main_routes() { ip -4 route show table main; ip -6 route show table main; }
+original=$(main_routes)
+for round in {1..10}; do
+    ip route del default via 10.52.0.2 dev vpn0 table 1001
+    ip -6 route del default via 2001:db8:52::2 dev vpn0 table 1001
+    await_exit "backup: wan0"
+    before=$(received lan)
+    [[ $(in_app "$v4") == lan && $(in_app "$v6") == lan ]]
+    (( $(received lan) >= before + 2 ))
+    [[ $(fetch "$v4") == lan && $(in_app 10.51.0.2) == lan ]]
+    check_banks 1
+    ip route add default via 10.52.0.2 dev vpn0 table 1001
+    ip -6 route add default via 2001:db8:52::2 dev vpn0 table 1001
+    await_exit "primary: vpn0"
+    before=$(received vpn)
+    [[ $(in_app "$v4") == vpn && $(in_app "$v6") == vpn ]]
+    (( $(received vpn) >= before + 2 ))
+    [[ $(fetch "$v4") == lan && $(in_app 10.51.0.2) == lan ]]
+    check_banks 2
+    [[ $(main_routes) == "$original" ]]
+    echo "PASS: failover and failback cycle $round, dual stack, counters, LAN, rules and main routes"
+done
+# Drop the SYN in the peer without removing any route.
+ip netns exec vpn nft 'add rule inet observe http ip daddr 198.51.100.13 tcp dport 8088 drop'
+before=$(received vpn)
+if in_app "$v4" >/dev/null 2>&1; then exit 1; fi
+(( $(received vpn) > before ))
+splittun refresh >/dev/null
+trace_app "$v4" | grep -F '"kernel_interface": "vpn0"' >/dev/null
+await_exit "primary: vpn0"
+ip netns exec vpn nft flush chain inet observe http
+[[ $(in_app "$v4") == vpn ]]
+echo 'PASS: silent server, route retained, no automatic failover'
 ip route del default via 10.52.0.2 dev vpn0 table 1001
 ip -6 route del default via 2001:db8:52::2 dev vpn0 table 1001
+for style in default halves; do
+    routes4=(default); routes6=(default)
+    if [[ $style == halves ]]; then routes4=(0.0.0.0/1 128.0.0.0/1); routes6=(::/1 8000::/1); fi
+    for dst in "${routes4[@]}"; do ip route add "$dst" via 10.52.0.2 dev vpn0 table 1001; done
+    splittun refresh >/dev/null
+    await_exit "primary: vpn0"
+    [[ $(in_app "$v4") == vpn ]]
+    must_block "$v6"
+    for dst in "${routes6[@]}"; do ip -6 route add "$dst" via 2001:db8:52::2 dev vpn0 table 1001; done
+    for dst in "${routes4[@]}"; do ip route del "$dst" via 10.52.0.2 dev vpn0 table 1001; done
+    splittun refresh >/dev/null
+    await_exit "primary: vpn0"
+    [[ $(in_app "$v6") == vpn ]]
+    must_block "$v4"
+    for dst in "${routes6[@]}"; do ip -6 route del "$dst" via 2001:db8:52::2 dev vpn0 table 1001; done
+    echo "PASS: $style IPv4-only and IPv6-only, missing family blocked"
+done
 await_exit "backup: wan0"
 [[ $(in_app 198.51.100.13) == lan && $(in_app '[2001:db8:ffff::10]') == lan ]]
 trace_app 198.51.100.13 | grep -F '"kernel_interface": "wan0"' >/dev/null
 splittun group-save Work @Office --allow wan0 --backup missing0 >/dev/null
 [[ $(in_app 198.51.100.13) == lan ]]
 splittun apply >/dev/null
-if in_app 198.51.100.13 >/dev/null 2>&1; then echo 'FAIL: lost backup did not block'; exit 1; fi
+must_block "$v4"
+must_block "$v6"
 trace_app 198.51.100.13 | grep -F '"decision": "blocked"' >/dev/null
 [[ $(in_app 10.51.0.2) == lan ]]
 splittun group-save Work @Office --allow wan0 --on-loss system >/dev/null
+must_block "$v4"
+must_block "$v6"
+[[ $(in_app 10.51.0.2) == lan && $(fetch "$v4") == lan ]]
+echo 'PASS: lost exits block external traffic, system draft inactive and direct LAN reachable'
 splittun apply >/dev/null
 [[ $(in_app 198.51.100.13) == lan ]]
 trace_app 198.51.100.13 | grep -F '"decision": "system"' >/dev/null
+splittun group-save Work @Office --allow wan0 --on-loss block >/dev/null
+splittun apply >/dev/null
+[[ $(in_app 10.52.0.2) == vpn ]]
+must_block "$v4"
+must_block "$v6"
+echo 'PASS: private tunnel route works without default under block'
+splittun group-save Work @Office --allow wan0 --on-loss system >/dev/null
+splittun apply >/dev/null
 ip route add default via 10.52.0.2 dev vpn0 table 1001
 ip -6 route add default via 2001:db8:52::2 dev vpn0 table 1001
 await_exit "primary: vpn0"

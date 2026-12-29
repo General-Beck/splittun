@@ -1,0 +1,13 @@
+{
+  "revision": 113,
+  "active": {
+    "connections": {"vpn0":"Office","wan0":"Home"},
+    "groups": [{"name":"Work","interface":"vpn0","fallback":{"backup":"wan0"},"direct":[{"network":"10.51.0.0/24","interface":"wan0"}]}],
+    "rules": [{"name":"Saved","kind":"app","value":"/app@demo.service","interface":"vpn0","group":"Work"}]
+  },
+  "draft": {
+    "connections": {"wan0":"Draft LAN"},
+    "groups": [{"name":"Work","interface":"wan0"}],
+    "rules": [{"name":"Pending","kind":"app","value":"/app@demo.service","interface":"wan0","group":"Work"}]
+  }
+}

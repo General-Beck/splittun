@@ -25,6 +25,33 @@ if [[ -s /vm-splittun/previous.deb ]]; then
     [[ $(cat /var/lib/splittun/state.json) == "$saved" ]]
     [[ $(grep -c '^splittun:' /etc/group) == 1 ]]
     echo "PASS: upgrade $previous to $version preserves previous state and group"
+    # No service manager is running: preserve the disabled socket and service.
+    fixture=/vm-splittun/state-0.11.json
+    state=/var/lib/splittun/state.json
+    [[ $(dpkg-deb -f /vm-splittun/previous.deb Package) == "$package" ]]
+    check_offline() {
+        [[ $(splittun --version) == "splittun ${1%%-*}" ]]
+        [[ ! -S /run/splittun.sock && ! -L /etc/systemd/system/sockets.target.wants/splittun.socket ]]
+        [[ ! -L /etc/systemd/system/multi-user.target.wants/splittun.service ]]
+        [[ $(grep -c '^splittun:' /etc/group) == 1 ]]
+        cmp "$state" "$fixture"
+    }
+    dpkg --force-depends -i /vm-splittun/previous.deb
+    busybox cp "$fixture" "$state"
+    busybox cp "$state" /vm-splittun/saved
+    check_offline "$previous"
+    dpkg --force-depends -i "$pkg"
+    check_offline "$version"
+    echo "PASS: $package populated upgrade $previous to $version, active/draft preserved byte for byte"
+    dpkg --force-depends -i /vm-splittun/previous.deb
+    check_offline "$previous"
+    busybox cp /vm-splittun/saved "$state"
+    check_offline "$previous"
+    echo "PASS: $package rollback $version to $previous and offline state restore"
+    dpkg --force-depends -i "$pkg"
+    check_offline "$version"
+    echo "PASS: $package populated re-upgrade $version, offline units unchanged"
+    printf '%s\n' "$saved" >"$state"
     dpkg --remove "$package"
 fi
 dpkg --force-depends -i "$pkg"

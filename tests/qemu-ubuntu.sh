@@ -20,6 +20,11 @@ fi
 [[ -x $tool ]] || { printf 'Install wireguard-tools or amneziawg-tools\n' >&2; exit 1; }
 printf 'tunnel=%s tool=%s\n' "$tunnel" "$tool" >"$root/vm-splittun/tunnel"
 cp tests/kernel-vm.sh "$root/vm-splittun/test"
+cp tests/state-0.11.json "$root/vm-splittun/"
+if [[ -n ${3:-} ]]; then
+    dpkg-deb -x "$3" "$build/previous"
+    cp "$build/previous/usr/bin/splittun" "$root/vm-splittun/previous"
+fi
 cp ports/drift.sh "$root/vm-splittun/drift"
 touch "$root/vm-splittun/isolated"
 cp tests/vm-init.sh "$root/init"

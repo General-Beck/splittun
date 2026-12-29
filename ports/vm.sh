@@ -38,6 +38,7 @@ touch "$r/var/lib/dpkg/status" "$r/vm-splittun/isolated"
 install -m755 tests/vm-init.sh "$r/init"
 cp ports/guest.sh "$r/vm-splittun/test"
 cp tests/deb-guest.sh "$r/vm-splittun/deb-guest"
+cp tests/state-0.11.json "$r/vm-splittun/"
 cp tests/kernel-vm.sh "$r/vm-splittun/network"
 cp ports/drift.sh "$r/vm-splittun/drift"
 printf 'tunnel=wireguard tool=/usr/bin/wg\n' >"$r/vm-splittun/tunnel"
@@ -47,6 +48,8 @@ if [[ -n ${2:-} ]]; then
     if [[ -n ${3:-} ]]; then
         [[ $(dpkg-deb -f "$3" Architecture) == "$a" ]]
         cp "$3" "$r/vm-splittun/previous.deb"
+        dpkg-deb -x "$3" "$vm/previous"
+        cp "$vm/previous/usr/bin/splittun" "$r/vm-splittun/previous"
     fi
 else
     cp "$d"/cargo/*gnu/release/splittun "$r/usr/local/bin/"

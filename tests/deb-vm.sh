@@ -19,6 +19,7 @@ mkdir -p "$root/usr/lib64"
 cp tests/vm-init.sh "$root/init"
 chmod +x "$root/init"
 cp tests/deb-guest.sh "$root/vm-splittun/test"
+cp tests/state-0.11.json "$root/vm-splittun/"
 cp "$pkg" "$root/vm-splittun/package.deb"
 if [[ -n ${3:-} ]]; then cp "$3" "$root/vm-splittun/previous.deb"; fi
 keep() { cp -L --parents "$(realpath -s "$1" | sed 's|^/lib|/usr/lib|')" "$root"; }
