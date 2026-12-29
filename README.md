@@ -144,7 +144,7 @@ The daemon keeps 100 committed exit changes across all groups in memory. The fir
 
 ## Choose an edition
 
-This page describes **the 0.12.0 candidate**. The 0.9.0 CLI release does not include TUI or Web. For 0.12.0 use matching [CI artifacts](https://github.com/General-Beck/splittun/actions/workflows/ci.yml) or [build from source](PORTS.md) if the version is not yet in Releases.
+Download [SplitTun 0.12.0](https://github.com/General-Beck/splittun/releases/tag/v0.12.0) or [build from source](PORTS.md). See the [release notes](docs/releases/0.12.0.md#english) for exit history, SSTP compatibility and upgrade instructions.
 
 | Install one package | Interfaces | Use case |
 |---|---|---|

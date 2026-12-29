@@ -144,7 +144,7 @@ splittun events --group Work --before 42
 
 ## Выбор редакции
 
-Эта страница описывает **кандидат 0.12.0**. В серверном пакете 0.9.0 ещё нет TUI и Web. Если 0.12.0 нет в Releases, используйте [артефакты CI](https://github.com/General-Beck/splittun/actions/workflows/ci.yml) этой версии или [соберите пакеты](PORTS.ru.md).
+Скачайте [SplitTun 0.12.0](https://github.com/General-Beck/splittun/releases/tag/v0.12.0) или [соберите пакеты](PORTS.ru.md). В [заметках к выпуску](docs/releases/0.12.0.md#русский) описаны журнал переключений, совместимость с SSTP и порядок обновления.
 
 | Пакет | Интерфейсы | Для чего |
 |---|---|---|
