@@ -1,4 +1,4 @@
-# SplitTun: два порта 0.10.0-1
+# SplitTun: два порта 0.11.0-1
 
 Сначала прочитайте [инструкцию по установке](ports/INSTALL.ru.md) и [историю изменений](CHANGELOG.ru.md). Для amd64 на Ubuntu 26.04 используется `bash build-deb.sh dist`. Для ARM64 и RISC-V применяются отдельные скрипты ports/. Версия всех пакетов берётся из debian/changelog.
 
@@ -48,7 +48,7 @@ NODE_PATH="$PWD/target/ui/node_modules" node ports/profile.cjs
 a=riscv64
 bash ports/prepare.sh "$a"
 bash ports/build.sh "$a" dist desktop  # или cli для серверной сборки
-pkg="dist/splittun_0.10.0-1_${a}.deb"
+pkg="dist/splittun_0.11.0-1_${a}.deb"
 bash ports/prepare.sh "$a" "$pkg"
 bash ports/demo.sh "$pkg"
 bash ports/prepare.sh "$a" vm

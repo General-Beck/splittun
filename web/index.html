@@ -106,12 +106,23 @@
       <aside class="panel interfaces" aria-labelledby="if-title">
         <div class="panel-head"><div><p class="eyebrow" data-en="SYSTEM">СИСТЕМА</p><h2 id="if-title" data-en="Interfaces">Интерфейсы</h2></div><span class="pill subtle" id="if-count">0</span></div>
         <ul id="interface-list"></ul>
+        <button type="button" id="names-open" data-control disabled data-en="Name connections">Имена подключений</button>
         <p class="footnote" data-en="IPv4 and IPv6 indicate that the interface has a default route for that address family.">IPv4 / IPv6 указывают, что у интерфейса есть маршрут по умолчанию для этого семейства.</p>
       </aside>
     </div>
     <section id="warnings" class="panel warnings" hidden><h2 data-en="Diagnostics">Диагностика</h2><ul id="warning-list"></ul></section>
     <footer><span>SplitTun {{VERSION}} / Linux</span><span data-en="local interface · do not expose it to the internet">локальный интерфейс · не публикуйте его в интернете</span></footer>
   </main>
+  <dialog id="names-dialog">
+    <form id="names-form">
+      <p class="eyebrow" data-en="CONNECTIONS">ПОДКЛЮЧЕНИЯ</p>
+      <h2 data-en="Name connections">Имена подключений</h2>
+      <p class="annotation" data-en="Names are labels, not device selectors. Clear a field to remove its label.">Имя не меняет привязку к устройству. Чтобы убрать имя, очистите поле.</p>
+      <div id="connection-names"></div>
+      <p id="names-error" class="error" role="alert"></p>
+      <div class="actions"><button class="primary" id="names-save" type="submit" data-en="Save draft">Сохранить черновик</button><button id="names-cancel" type="button" data-en="Cancel">Отмена</button></div>
+    </form>
+  </dialog>
   <dialog id="about" aria-labelledby="about-title" aria-describedby="about-description">
     <div class="dialog-body">
       <div class="about-title"><span class="logo" aria-hidden="true">ST</span>
@@ -148,6 +159,13 @@
       <label data-en="Primary interface">Основной выход<select id="profile-main" required></select></label>
       <fieldset class="direct-box"><legend data-en="Direct access">Напрямую</legend><div id="profile-networks" class="direct-list"></div></fieldset>
       <p class="annotation" id="profile-note"></p>
+      <details id="route-box">
+        <summary data-en="Check an active route">Проверить активный маршрут</summary>
+        <label data-en="Destination IP">IP назначения<input id="route-ip" placeholder="192.0.2.5" autocomplete="off" maxlength="45"></label>
+        <button id="route-check" type="button" data-en="Look up route">Проверить маршрут</button>
+        <p id="route-result" role="status" class="annotation"></p>
+        <p class="footnote" data-en="Checks the installed policy and kernel lookup, not a live connection.">Проверка политики и маршрута ядра, а не реального соединения.</p>
+      </details>
       <p class="footnote" data-en="DNS: system. Selecting networks changes routing without blocking access through the primary interface.">DNS: системный. Выбор сетей меняет маршрут, а не запрещает доступ через основной выход.</p>
       <p role="alert" class="error" id="profile-error"></p>
       <div class="actions"><button class="primary" id="profile-save" type="submit" data-en="Save draft">Сохранить черновик</button><button id="profile-cancel" type="button" data-en="Cancel">Отмена</button></div>
@@ -158,6 +176,13 @@
       <p class="eyebrow" data-en="APP GROUP">ГРУППА ПРИЛОЖЕНИЙ</p><h2 id="group-title" data-en="New group">Новая группа</h2>
       <label data-en="Name">Имя<input id="group-name" maxlength="40" required autocomplete="off" placeholder="Amnezia + LAN"></label>
       <label data-en="Primary interface">Основной выход<select id="group-interface" required></select></label>
+      <label data-en="If the primary route disappears">При потере основного маршрута<select id="group-loss">
+        <option value="block" data-en="Block traffic">Блокировать трафик</option>
+        <option value="backup" data-en="Switch to a backup">Перейти на резерв</option>
+        <option value="system" data-en="Allow system routes (possibly outside VPN)">Разрешить системные маршруты (возможно без VPN)</option>
+      </select></label>
+      <label id="backup-box" hidden data-en="Backup interface">Резервный интерфейс<select id="group-backup"></select></label>
+      <p id="loss-note" class="footnote"></p>
       <p class="footnote" data-en="DNS: system. Subnets on the selected interfaces update automatically.">DNS: системный. Подсети выбранных интерфейсов обновляются автоматически.</p>
       <fieldset class="direct-box"><legend data-en="Direct access">Доступны напрямую</legend><div id="group-networks" class="direct-list"></div>
         <details><summary data-en="Advanced: fixed subnets">Дополнительно: фиксированные подсети</summary>

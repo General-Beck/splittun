@@ -2,6 +2,12 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## 0.11.0
+
+- Connection labels, optional group backup and explicit on-loss behavior. Existing groups retain blocking by default.
+- Application route lookup in CLI and Web. Configure failover in TUI, Web and CLI.
+- Recognize paired /1 routes and outbound ESP policies on XFRM devices. Add isolated guest labs.
+
 ## 0.10.0
 
 - Both packages now include TUI and Web. The CLI edition still omits the tray and graphical dependencies.

@@ -4,13 +4,23 @@
 
 **SplitTun selects a route, not a VPN protocol.** The VPN client establishes the tunnel, authenticates the peer and manages reconnections. SplitTun reads the resulting Linux interfaces and routes. A device name by itself does not prove that traffic can reach its destination.
 
-## What we can verify
+## 0.11.0 validation scope
 
-The 0.10.0 guest tests used real kernel tunnels: AmneziaWG in the amd64 test environment, WireGuard in ARM64 and RISC-V guests. These tests cover selected traffic, direct networks and tunnel loss. They do not establish compatibility with every client or provider. See the [guest scenarios](../tests/kernel-vm.sh), [route selection](../src/engine.rs) and [kernel tunnel handling](../src/tunnel.rs).
+The [main guest suite](../tests/kernel-vm.sh) verifies group failover, automatic return, direct subnets, gateway changes, recovery after link loss and marked route lookup. It uses AmneziaWG on the native test host and WireGuard in ARM64 and RISC-V guests. The [additional tunnel lab](../tests/tunnel-lab.sh) runs inside a disposable amd64 guest with independent local peers. It does not contact a public VPN service.
 
-## Other clients to evaluate
+| Technology | Scope actually exercised |
+|---|---|
+| OpenVPN | Real 2.7 client and server, TUN, two IPv4 /1 routes, application-only routing, fallback on disconnect. |
+| OpenConnect | Real client and ocserv, test certificates, routed corporate subnet and a separate control app. |
+| Xray | Real Linux TUN inbound and a local [Freedom outbound](https://xtls.github.io/en/config/outbounds/freedom.html). No external proxy provider was tested. |
+| IPsec | Linux ESP data plane, XFRM interfaces and temporary SAs. No IKE negotiation or strongSwan client test. |
+| SSTP | Linux PPP device and route installation verified. The [optional SoftEther lab](../tests/sstp-lab.sh) did not complete the SSTP handshake. End-to-end SSTP remains unverified. |
 
-The five integrations below are **candidates, not certified configurations**. Names are examples. Confirm the actual interface and routes on your host.
+On XFRM devices the outbound guard checks the selected mark, outbound ESP tunnel policy, interface ID, nonzero request ID and peer. During the postrouting check it clears only SplitTun's mark bits for the matching pending transform. A missing or unrecognized policy does not grant a blanket exception. Keep ordinary transport routes to the VPN peer. The daemon does not create SAs or change the VPN client's policy.
+
+## Choosing an interface
+
+The examples below use illustrative names. Confirm the actual device and route coverage on your host. Application-level failover needs an internet exit. For private-only routes keep the default block mode.
 
 | Client | What to select | What must be true |
 |---|---|---|
@@ -38,4 +48,15 @@ An exit with only internal routes is still useful. For example, use an internal 
 3. Save a draft and run `splittun preview`. Check the expected prefixes, primary exit and warnings. Do not activate a plan with missing routes or an unexpected default.
 4. In a disposable test environment, verify the selected app, an unrelated app, local destinations, DNS, tunnel loss and reconnect. Check that the VPN transport itself stays outside the selected path. Record the client and kernel versions before declaring support.
 
-**Evaluation order:** start with routed OpenVPN and OpenConnect, then PPP reconnects and Xray TUN. Test route-based IPsec separately with its own policy and selector fixtures. Native client management, proxy translation and IPsec policy creation are outside this release.
+## Running the labs
+
+Run from the repository on Ubuntu amd64. Use QEMU, an Ubuntu kernel DEB with matching modules, GCC, OpenVPN and OpenSSL. Set `KERNEL_DEB` to the kernel package. `XRAY_BIN` is a verified static Xray executable. `OC_ROOT` and `SSTP_ROOT` are directories of extracted Ubuntu packages and their dependencies. Never run guest-side scripts directly.
+
+```bash
+bin=target/package-desktop/release/splittun
+TUNNEL_LAB=1 bash tests/qemu-ubuntu.sh "$bin" "$KERNEL_DEB"
+TUNNEL_LAB=1 XRAY_BIN=/path/to/xray OC_ROOT=/path/to/oc-root bash tests/qemu-ubuntu.sh "$bin" "$KERNEL_DEB"
+SSTP_ROOT=/path/to/sstp-root bash tests/qemu-ubuntu.sh "$bin" "$KERNEL_DEB"
+```
+
+For OpenConnect extract `openconnect`, `ocserv`, `libopenconnect5` and missing libraries. The experimental SSTP lab uses `sstp-client`, `libsstp-api-0`, `softether-common`, `softether-vpncmd`, `softether-vpnserver` and a compatible host pppd. None are required to install SplitTun itself.

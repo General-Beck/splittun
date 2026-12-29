@@ -29,3 +29,13 @@ done
 "$bin" --lang en apply --revision 1 | jq -e '.active.rules[0].name=="Office / Дом"' >/dev/null
 "$bin" --lang ru disable | jq -e '.active==null and .cleanup_pending==false' >/dev/null
 echo 'PASS: CLI, TUI and Web, no display or tray, RU/EN on one daemon, draft preserved'
+"$bin" connection-name "$dev" Office >/dev/null
+"$bin" connection-name spare0 Backup >/dev/null
+"$bin" group-save Lab @Office --backup @Backup >/dev/null
+"$bin" config | jq -e --arg dev "$dev" '.groups[0].interface==$dev and .groups[0].fallback.backup=="spare0"' >/dev/null
+if "$bin" group-save Lab @Office --backup "$dev" >/dev/null 2>&1; then exit 1; fi
+"$bin" group-save Lab @Office --on-loss system >/dev/null
+"$bin" config | jq -e '.groups[0].fallback=="system"' >/dev/null
+"$bin" group-save Lab @Office --on-loss block >/dev/null
+"$bin" config | jq -e '.groups[0] | has("fallback") | not' >/dev/null
+echo 'PASS: CLI aliases, backup validation, explicit system and default block'

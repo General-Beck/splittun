@@ -169,7 +169,7 @@ async fn api(State(s): State<Arc<Web>>, h: HeaderMap, body: Bytes) -> HttpRespon
             );
         }
     };
-    if matches!(req, Request::Ready { .. }) {
+    if matches!(req, Request::Ready { .. } | Request::Route { .. }) {
         return protected(StatusCode::FORBIDDEN.into_response());
     }
     let (code, response) = match tokio::task::spawn_blocking({

@@ -114,6 +114,10 @@ function commandButton(name, label, handler, disabled) {
   return button;
 }
 function targetLabel(name) {
+  const label = state?.draft?.connections?.[name];
+  if (typeof label === "string" && label) return label + " · " + name;
+  if (/^(xfrm|vti)/i.test(name)) return "IPsec · " + name;
+  if (/^ppp/i.test(name)) return "PPP · " + name;
   if (/^zt/i.test(name)) return "ZeroTier · " + name;
   if (/amnezia|^awg/i.test(name)) return "Amnezia · " + name;
   for (const [pattern, title] of [[/^podman/, "Podman"], [/^docker/, "Docker"], [/^virbr/, "KVM"], [/^wl/, "Wi-Fi"], [/^wg/, "WireGuard"], [/^tailscale/, "Tailscale"], [/^(en|eth)/, "LAN"], [/^tun/, "VPN"]]) {
@@ -504,7 +508,15 @@ async function launchApp(app) {
   finally { appsBusy = false; renderApps(); }
 }
 function describeGroup(g) {
-  return t("Через ", "Via ") + targetLabel(g.interface) + (g.direct?.length ? t(", напрямую: ", ", direct: ") + g.direct.map(networkLabel).join(", ") : "");
+  const backup = g.fallback?.backup;
+  const loss = backup ? t("резерв: ","backup: ") + targetLabel(backup) :
+    g.fallback==="system" ? t("при обрыве: системная сеть","on loss: system routes") : t("при обрыве: блокировка","on loss: block");
+  return t("Через ", "Via ") + targetLabel(g.interface) + (g.direct?.length ? t(", напрямую: ", ", direct: ") + g.direct.map(networkLabel).join(", ") : "") + " · " + loss;
+}
+function exitLabel(exit) {
+  if (!exit) return "";
+  const kind = {primary:t("основной","primary"),backup:t("резерв","backup"),system:t("системная сеть","system routes"),blocked:t("заблокировано","blocked")};
+  return t("Активный выход: ","Active exit: ") + kind[exit.mode] + (exit.interface ? " · " + exit.interface : "");
 }
 function mainOptions(menu, value) {
   const names = state.interfaces.filter(i=>i.kind!=="veth").map(i=>i.name);
@@ -517,6 +529,10 @@ let profileApp, profileRev, ownMain, ownNetworks;
 function profileButton(a) {
   return commandButton(t("Сети", "Networks"), t("Сети приложения ", "Networks for ") + a.name, () => {
     profileApp = a; profileRev = state.revision;
+    $("route-box").open=false;
+    $("route-box").hidden=!a.active_interface;
+    $("route-ip").value="";
+    $("route-result").textContent="";
     ownMain = a.draft_interface || a.active_interface;
     ownNetworks = structuredClone(a.draft_interface ? a.draft_direct : a.active_direct);
     $("profile-title").replaceChildren(appIcon(a), el("span",a.name));
@@ -545,6 +561,25 @@ $("profile-group").addEventListener("change", renderProfile);
 $("profile-networks").addEventListener("change", () => { ownNetworks = selectedNetworks($("profile-networks")); });
 $("profile-main").addEventListener("change", () => { ownMain=$("profile-main").value; renderProfile(); });
 $("profile-cancel").addEventListener("click", ()=>$("profile-editor").close());
+$("route-ip").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();$("route-check").click();}});
+$("route-check").addEventListener("click",async()=>{
+  const app=profileApp, dest=$("route-ip").value.trim(), out=$("route-result");
+  if (!dest || !/^[a-fA-F0-9:.]+$/.test(dest)) {out.textContent=t("Укажите IP-адрес","Enter an IP address");return;}
+  $("route-check").disabled=true;
+  out.textContent=t("Проверка…","Checking…");
+  try {
+    const r=await rpc({op:"trace",id:app.id,address:dest},"/api/desktop");
+    if (app!==profileApp) return;
+    const decisions={blocked:t("заблокировано","blocked"),system:t("системная сеть","system routes"),application:t("правило приложения","app rule"),direct:t("напрямую","direct"),domain:t("домен","domain"),network:t("подсеть","subnet")};
+    out.textContent=[r.destination,decisions[r.decision],r.interface,
+      r.demo && t("деморежим","demo"),r.table && t("таблица ","table ")+r.table,
+      r.kernel_interface && t("ядро: ","kernel: ")+r.kernel_interface,
+      r.gateway && t("шлюз: ","gateway: ")+r.gateway,
+      r.egress_guard==="mismatch" && t("выход не совпал, трафик блокируется","egress mismatch, traffic blocked"),
+      r.lookup==="unavailable" && t("маршрут ядра не подтверждён","kernel route unconfirmed")].filter(Boolean).join(" · ");
+  } catch(error){if(app===profileApp)out.textContent=error.message;}
+  finally{$("route-check").disabled=false;}
+});
 $("profile-form").addEventListener("submit", async e=>{
   e.preventDefault();
   const group=$("profile-group").value, name=profileApp.name, id=profileApp.id;
@@ -560,6 +595,9 @@ $("profile-form").addEventListener("submit", async e=>{
 });
 function groupChanged(group) {
   const active = state.active?.groups?.find(g => g.name === group.name);
+  if (!equivalent(active?.fallback ?? "block",group.fallback ?? "block")) return true;
+  const backup = group.fallback?.backup;
+  if (backup && state.active?.gateways?.[backup] !== state.draft.gateways?.[backup]) return true;
   if (!active || active.interface !== group.interface || !equivalent(active.direct ?? [], group.direct ?? []) ||
       state.active.gateways?.[group.interface] !== state.draft.gateways?.[group.interface]) return true;
   // Check the union: a removed member would otherwise still be launched.
@@ -591,7 +629,10 @@ function renderGroups() {
         $("apps-title").scrollIntoView({behavior: "smooth"});
       }, busy || appsBusy),
       commandButton(t("Изменить", "Edit"), t("Изменить группу ", "Edit group ") + g.name, () => groupForm(g), busy || appsBusy));
-    card.append(el("h3", g.name), el("span", describeGroup(g), "detail"), members, actions);
+    card.append(el("h3", g.name), el("span", describeGroup(g), "detail"));
+    const exit = state.exits?.[g.name];
+    if (exit?.mode) card.append(el("p",exitLabel(exit),exit.mode==="primary" ? "detail" : "detail outside"));
+    card.append(members, actions);
     return card;
   }));
 }
@@ -613,6 +654,8 @@ function groupForm(g = null) {
   $("group-title").textContent = g ? t("Изменить группу", "Edit group") : t("Новая группа", "New group");
   $("group-name").value = g?.name ?? "";
   mainOptions($("group-interface"),g?.interface);
+  $("group-loss").value = g?.fallback?.backup ? "backup" : (g?.fallback ?? "block");
+  mainOptions($("group-backup"),g?.fallback?.backup);
   drawNetworks($("group-networks"),"", (g?.direct??[]).filter(d=>!d.network));
   $("group-other").value = (g?.direct ?? []).filter(d=>d.network).map(d => d.network + "@" + d.interface).join(", ");
   $("group-other").closest("details").open = !!$("group-other").value;
@@ -623,6 +666,17 @@ function groupForm(g = null) {
   $("group-name").focus();
 }
 function hideOwnNetworks() {
+  const main=$("group-interface").value, mode=$("group-loss").value, backup=$("group-backup");
+  for (const option of backup.options) option.disabled=option.value===main;
+  if (backup.value===main) backup.value=[...backup.options].find(o=>!o.disabled)?.value ?? "";
+  $("backup-box").hidden=mode!=="backup";
+  backup.required=mode==="backup";
+  backup.disabled=mode!=="backup";
+  $("loss-note").textContent=mode==="block" ? t("Без резерва. Прямые сети сохраняются.","No backup. Direct networks remain.") :
+    t("Нужен маршрут по умолчанию IPv4 или IPv6. Проверка маршрутов, не доступности интернета. Возврат автоматический.",
+      "Requires an IPv4 or IPv6 default route. Checks routes, not Internet reachability. Automatic failback.") +
+      (mode==="system" ? t(" Внимание: трафик может выйти без VPN."," Warning: traffic may leave without a VPN.") : "");
+  $("loss-note").classList.toggle("error",mode==="system");
   for (const box of $("group-networks").querySelectorAll("input")) box.closest("label").hidden = JSON.parse(box.value).interface === $("group-interface").value;
 }
 async function saveGroup(remove) {
@@ -643,6 +697,12 @@ async function saveGroup(remove) {
         nets.push({network, interface: iface});
       }
       const item = {name, interface: dev, direct: nets.filter(d => d.interface !== dev)};
+      if ($("group-loss").value==="system") item.fallback="system";
+      if ($("group-loss").value==="backup") {
+        const backup=$("group-backup").value;
+        if (!backup || backup===dev) throw Error(t("Выберите другой резервный выход.","Choose a different backup interface."));
+        item.fallback={backup};
+      }
       const at = config.groups.findIndex(g => g.name === groupName);
       if (at < 0) config.groups.push(item); else config.groups[at] = item;
       for (const r of config.rules) if (r.group === groupName && groupName !== null) r.group = name;
@@ -693,7 +753,7 @@ function render() {
   $("interface-list").replaceChildren(...state.interfaces.map(i => {
     const row = el("li", "", "interface"), info = el("div");
     const detail = [i.kind, i.default4 && "IPv4", i.default6 && "IPv6"].filter(Boolean).join(" · ");
-    info.append(el("strong", i.name, "interface-name"), el("span", detail, "detail"));
+    info.append(el("strong", targetLabel(i.name), "interface-name"), el("span", detail, "detail"));
     const addr = [...i.ipv4, ...i.ipv6].join(", ");
     if (addr) info.append(el("span", addr, "detail"));
     if (draftGateway(i.name)) info.append(el("span", t("шлюз в черновике: ", "draft gateway: ") + draftGateway(i.name), "detail"));
@@ -788,6 +848,33 @@ $("tray-login").addEventListener("change", e => setStartup(null, e.target.checke
 $("group-new").addEventListener("click", () => groupForm());
 $("group-cancel").addEventListener("click", () => $("group-editor").close());
 $("group-interface").addEventListener("change", hideOwnNetworks);
+$("group-loss").addEventListener("change", hideOwnNetworks);
+let namesRevision;
+$("names-open").addEventListener("click",()=>{
+  namesRevision=state.revision;
+  const labels=state.draft.connections??{};
+  const names=new Set([...Object.keys(labels),...state.interfaces.filter(i=>i.kind!=="veth").map(i=>i.name)]);
+  $("connection-names").replaceChildren(...[...names].sort().map(dev=>{
+    const row=el("label",dev),input=el("input");
+    input.value=Object.hasOwn(labels,dev)?labels[dev]:""; input.maxLength=40; input.dataset.dev=dev;
+    input.placeholder=t("Название подключения","Connection name");
+    row.append(input);return row;
+  }));
+  $("names-error").textContent="";$("names-dialog").showModal();
+});
+$("names-cancel").addEventListener("click",()=>$("names-dialog").close());
+$("names-form").addEventListener("submit",async e=>{
+  e.preventDefault();
+  const config=structuredClone(state.draft);
+  config.connections=Object.fromEntries([...$("connection-names").querySelectorAll("input")].filter(i=>i.value.trim()).map(i=>[i.dataset.dev,i.value.trim()]));
+  $("names-save").disabled=true;
+  try {
+    state=await rpc({op:"save",config,revision:namesRevision});
+    $("names-dialog").close();
+    await reloadApps(t("Имена сохранены в черновике.","Connection names saved in draft."));
+  } catch(error){editorError("names-dialog","names-error",error);}
+  finally{$("names-save").disabled=false;}
+});
 $("group-form").addEventListener("submit", e => { e.preventDefault(); saveGroup(false); });
 $("group-delete").addEventListener("click", () => saveGroup(true));
 $("apps-search").addEventListener("input", renderApps);
@@ -810,7 +897,8 @@ $("apps-refresh").addEventListener("click", async () => { await act({op:"status"
 $("apply").addEventListener("click", () => ask(
   t("Применить черновик?", "Apply draft?"),
   t("Правила изменят маршрутизацию исходящего трафика. Проверьте план и перезапустите ранее открытые соединения.",
-    "These rules will change how outgoing traffic is routed. Review the plan and restart existing connections."),
+    "These rules will change how outgoing traffic is routed. Review the plan and restart existing connections.") +
+    ((state.draft.groups??[]).some(g=>g.fallback==="system") ? t(" Внимание: при потере основного маршрута одной или нескольким группам разрешён выход через системную сеть без VPN."," Warning: one or more groups may use system routes outside the VPN on route loss.") : ""),
   {op:"apply", revision:state.revision},
   t("Черновик применён. Нажмите «Запустить» у нужных приложений: на уже открытые окна правила не действуют.",
     "Draft applied. Click “Launch” next to the apps you want to use. Rules do not apply to windows that are already open.")));

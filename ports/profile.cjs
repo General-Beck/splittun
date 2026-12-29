@@ -17,7 +17,7 @@ w.fetch=async (url,options)=>{
  requests.push([q.op, options.headers["Accept-Language"]]);
  if(q.op==="list" && failList) return {ok:false,json:async()=>({type:"error",data:"list failed"})};
  if(q.op==="launch_group") launched=q.group;
- let data=({status:state,list:items,icons:{},startup:{apps:[],tray:true},gateways:[],
+ let data=({status:state,list:items,icons:{},startup:{apps:[],tray:true},gateways:[],trace:{destination:q.address,decision:"application",interface:"vpn0",kernel_interface:"vpn0"},
    launch_group:{launched:[app.name],waiting:[],failed:[]}})[q.op];
  if(["assign","save"].includes(q.op)){last=q;data=saveResult ?? state}
  if(!data)throw Error(q.op);
@@ -119,6 +119,22 @@ const checked=id=>fields(id).filter(b=>b.checked).map(b=>JSON.parse(b.value).int
  assert.equal(launch().textContent,"Запустить все");
  assert.equal(requests.at(-1)[1],"ru");
  console.log("PASS: RU/EN switching, dynamic controls, validation and unchanged user data");
+ $("names-open").click();
+ $("connection-names").querySelector('[data-dev="vpn0"]').value="Office";
+ $("names-save").click(); await tick();
+ assert.equal(last.config.connections.vpn0,"Office");
+ $("group-new").click(); $("group-name").value="BackupTest";
+ $("group-interface").value="vpn0";fire("group-interface");
+ $("group-loss").value="backup";fire("group-loss");
+ assert(!$("backup-box").hidden);
+ $("group-backup").value="lan0"; $("group-save").click(); await tick();
+ assert.equal(last.config.groups.at(-1).fallback.backup,"lan0");
+ state.exits={Full:{mode:"backup",interface:"lan0"}};
+ await refresh(); assert.match($("groups").textContent,/резерв · lan0/);
+ open(); $("route-ip").value="192.0.2.8";$("route-check").click();await tick();
+ assert.match($("route-result").textContent,/192.0.2.8.*vpn0/);$("profile-cancel").click();
+ delete state.exits;
+ console.log("PASS: connection labels, backup choice, effective exit and app route diagnostics");
 
  // A successful write returns a new authoritative snapshot; the list RPC then fails.
  state.interfaces.at(-1).ipv4=["192.0.2.2/24"];

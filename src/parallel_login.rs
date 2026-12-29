@@ -71,6 +71,7 @@ fn eight_parallel_logins() {
         });
     }
     let state = Status {
+        exits: Default::default(),
         state: StateFile {
             revision: 1,
             draft: config.clone(),

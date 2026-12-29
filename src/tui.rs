@@ -713,10 +713,16 @@ impl Ui {
             for n in (first..=groups.len()).take(visible) {
                 let label = match groups.get(n) {
                     Some(g) => format!(
-                        "{} → {}{}",
+                        "{} → {}{} · {} · {}",
                         g.name,
-                        network_name(&g.interface),
-                        plus(&g.direct)
+                        self.state.state.draft.label(&g.interface),
+                        plus(&g.direct),
+                        g.fallback.label(),
+                        self.state
+                            .exits
+                            .get(&g.name)
+                            .map(Exit::label)
+                            .unwrap_or_default()
                     ),
                     None => tfmt!(
                         "Новая группа из {}{}: {name}_",
@@ -752,8 +758,8 @@ impl Ui {
                 Color::Grey,
                 false,
                 tr!(
-                    "  ↑↓ строка  Del удалить группу  Esc назад к приложениям",
-                    "  ↑↓ move  Del delete group  Esc back to apps"
+                    "  b резерв из выбора  x блок  S системная сеть  Del удалить  Esc назад",
+                    "  b selected exit as backup  x block  S system routes  Del delete  Esc back"
                 ),
             )?;
         }
@@ -1262,6 +1268,37 @@ impl Ui {
                         name.pop();
                     }
                     KeyCode::Char(c) if *row == last && !c.is_control() => name.push(c),
+                    KeyCode::Char(key @ ('b' | 'x' | 'S')) if *row < last => {
+                        let group = &mut draft.groups[*row];
+                        group.fallback = match key {
+                            'b' => Fallback::Backup(
+                                self.state
+                                    .interfaces
+                                    .get(pick.target)
+                                    .context(tr!(
+                                        "Сначала выберите резервный выход",
+                                        "Select a backup interface first"
+                                    ))?
+                                    .name
+                                    .clone(),
+                            ),
+                            'S' => Fallback::System,
+                            _ => Fallback::Block,
+                        };
+                        let notice = if key == 'S' {
+                            tr!(
+                                "Черновик: при обрыве возможен выход без VPN. Проверьте план.",
+                                "Draft: traffic may leave without VPN on loss. Review the plan."
+                            )
+                        } else {
+                            tr!(
+                                "Режим обрыва сохранён в черновике",
+                                "Loss policy saved to draft"
+                            )
+                        };
+                        self.state = service::save(socket, self.state.state.revision, draft)?;
+                        self.notice = notice.into();
+                    }
                     KeyCode::Delete if *row < last => {
                         let group = draft.groups[*row].name.clone();
                         draft.remove_group(&group)?;
@@ -1282,6 +1319,7 @@ impl Ui {
                         );
                         let iface = self.state.interfaces.get(pick.target);
                         draft.groups.push(Group {
+                            fallback: Fallback::Block,
                             name: name.trim().to_owned(),
                             interface: iface
                                 .context(tr!("Нет выбранного интерфейса", "No interface selected"))?
@@ -1452,6 +1490,7 @@ mod tests {
 
     fn test_status() -> Status {
         Status {
+            exits: Default::default(),
             state: StateFile::default(),
             interfaces: vec![],
             mode: "demo".into(),

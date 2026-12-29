@@ -1,4 +1,4 @@
-# SplitTun 0.10.0 installation
+# SplitTun 0.11.0 installation
 
 [Русский](INSTALL.ru.md) · [Project](https://github.com/General-Beck/splittun)
 
@@ -6,11 +6,13 @@
 
 Use Ubuntu 26.04 on amd64 or arm64, or Ubuntu 24.04 on riscv64. Check `dpkg --print-architecture` and `cat /etc/os-release`. Pick the CLI package for a minimal machine. It includes TUI and Web but has no desktop recommendations, tray, launcher or icon helper. It still needs systemd, cgroup v2, iproute2, nftables and standard system utilities. The desktop variant includes all interfaces. They conflict because they install the same executable, socket and service.
 
+**Compatibility.** Back up the state and retain the previous DEB. Older versions cannot read the new connection and fallback fields. Restore a matching state backup together with the package on rollback. Never overwrite live state while the daemon is running.
+
 ## Before installation
 
 ```bash
 package=splittun-cli   # or splittun
-deb="./${package}_0.10.0-1_$(dpkg --print-architecture).deb"
+deb="./${package}_0.11.0-1_$(dpkg --print-architecture).deb"
 grep -F "  ${deb#./}" SHA256SUMS | sha256sum -c -
 dpkg-deb -I "$deb"
 apt -s install "$deb"
@@ -54,9 +56,46 @@ splittun web -i zt0 --key-file "$HOME/.config/splittun/web.key" \
 
 HTTPS prints a fresh access key only to an interactive terminal. For unattended use, `--key-file` creates or reads a private operator-owned file (0600, 64 hex digits) and does not print the key. Read it privately on the server, not in a shared log. The Web key is separate from the TLS private key. The browser keeps it in session storage. Sign out to clear it. To revoke access, stop the server and start it with a fresh key file. Anyone with the key can manage host routing and launch configured apps as the Web process user.
 
+## Connection names and automatic failover
+
+Open **Interfaces → Name connections** to give devices friendly labels. Then choose **App groups → Edit** and set the action on primary route loss. A label is not an identity check: the group stays bound to the exact Linux device name, even if it disappears and comes back. If the client recreates a device with a different name, select it again. SplitTun never guesses which similarly named tunnel to trust.
+
+| Action | When the primary is unavailable |
+|---|---|
+| Block (default) | No fallback. Keep the primary's available routes, including corporate subnets. Missing destinations stay blocked. |
+| Backup | Use the selected secondary device. If neither exit qualifies, block traffic. |
+| System | Explicitly allow the host's normal routing, which may send traffic outside the VPN. |
+
+For Backup and System, a qualifying exit needs a usable IPv4 or IPv6 default, a pair of covering /1 routes, or a configured on-link IPv4 gateway. A subnet-only tunnel does not qualify for automatic failover. The decision is per group, not per IP family. A missing family on the selected VPN does not silently switch to another network. Direct-network rules retain priority.
+
+The daemon checks opted-in groups every five seconds and returns to the primary automatically. The regular policy refresh still runs every 30 seconds. This is route detection, not a remote health probe. A stalled peer with intact local routes may not trigger a switch. Reconnect applications after a path change if necessary.
+
+```bash
+splittun connections
+splittun connection-name awg0 Office
+splittun connection-name wg1 Standby
+splittun group-save Work @Office --allow eth0 --allow zt0 --backup @Standby
+splittun preview
+```
+
+Use real names. `group-save` replaces the direct network list; include every network you want to keep. Omit the fallback options on an existing group to retain its setting. Use `--on-loss block` to remove the backup or `--on-loss system` to permit normal host routing. Check the entire draft before `splittun apply`.
+
+In the TUI press **g**, use the left/right arrows to select a candidate backup and press **p** for groups. On an existing group, **b** assigns that backup, **x** chooses blocking and uppercase **S** permits system routes. These keys only edit the draft.
+
+### Which way will my app go?
+
+Use `splittun connections` or refresh the Web view for the installed exit. For a running managed app, use **Networks → Check an active route** or run:
+
+```bash
+splittun profile firefox.desktop
+splittun route firefox.desktop 192.0.2.8
+```
+
+Replace the example IP with the actual remote destination. The lookup uses ordered rules, the app cgroup and the active routing mark. It reports the policy decision, kernel interface, gateway and table when available. It is not a packet capture or a reachability test. The query does not change routes.
+
 ## Update or switch editions
 
-Back up existing state and retain the previous DEB. To update within an edition, install the new package and restart the active daemon before starting 0.10 clients. The package itself does not automatically restart the running service.
+Back up existing state and retain the previous DEB. To update within an edition, install the new package and restart the active daemon before starting 0.11 clients. The package itself does not automatically restart the running service.
 
 ```bash
 sudo test ! -f /var/lib/splittun/state.json || sudo install -m 600 /var/lib/splittun/state.json "/root/splittun-backup-$(date +%Y%m%d-%H%M%S).json"

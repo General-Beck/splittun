@@ -1,5 +1,5 @@
 use crate::{
-    model::{Config, Direct, Gateway, Interface, Kind, Origin, ifname},
+    model::{Config, Direct, Exit, Fallback, Gateway, Group, Interface, Kind, Origin, ifname},
     tunnel,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -131,6 +131,21 @@ struct Route {
     metric: u32,
 }
 
+// OpenVPN redirect-gateway def1 may use two half-routes instead of default.
+fn full_route(routes: &[Route], family: &str) -> bool {
+    let has = |dst: &str| {
+        routes
+            .iter()
+            .any(|r| r.family == family && r.destination == dst)
+    };
+    has("default")
+        || if family == "-4" {
+            has("0.0.0.0/1") && has("128.0.0.0/1")
+        } else {
+            has("::/1") && has("8000::/1")
+        }
+}
+
 /// Index the rule and route dumps already needed by Snapshot. Keep families
 /// separate: neither a second IPv4 entry nor the other bank can cover IPv6.
 #[derive(Default)]
@@ -171,7 +186,54 @@ impl Policy {
     }
 }
 
+type XfrmPolicies = BTreeMap<String, BTreeSet<(u32, IpAddr)>>;
+
+// iproute2 may emit text even with -j for this subcommand. Accept a single
+// concrete ESP tunnel template per outbound policy, never an unbound/XFRM
+// wildcard. Read policies only, not SA keys.
+fn xfrm_policies(text: &str, ids: &BTreeMap<String, u32>) -> XfrmPolicies {
+    let mut result = XfrmPolicies::new();
+    for record in text.split("\nsrc ") {
+        let words: Vec<_> = record.split_whitespace().collect();
+        let after = |key: &str| words.windows(2).find(|p| p[0] == key).map(|p| p[1]);
+        if after("dir") != Some("out")
+            || after("mode") != Some("tunnel")
+            || !matches!(after("proto"), Some("esp" | "50"))
+            || words.iter().filter(|w| **w == "tmpl").count() != 1
+        {
+            continue;
+        }
+        let Some(id) = after("if_id")
+            .and_then(|s| num(&Value::from(s)))
+            .filter(|v| *v != 0)
+        else {
+            continue;
+        };
+        let Some(req) = after("reqid")
+            .and_then(|s| num(&Value::from(s)))
+            .filter(|v| *v != 0)
+        else {
+            continue;
+        };
+        let Some(peer) = words
+            .iter()
+            .skip_while(|s| **s != "tmpl")
+            .skip_while(|s| **s != "dst")
+            .nth(1)
+            .and_then(|s| s.parse::<IpAddr>().ok())
+            .filter(|a| !a.is_unspecified() && !a.is_multicast())
+        else {
+            continue;
+        };
+        for (name, _) in ids.iter().filter(|(_, v)| **v == id) {
+            result.entry(name.clone()).or_default().insert((req, peer));
+        }
+    }
+    result
+}
+
 pub struct Snapshot {
+    xfrm: XfrmPolicies,
     policy: Policy,
     pub interfaces: Vec<Interface>,
     routes: BTreeMap<String, Vec<Route>>,
@@ -183,6 +245,7 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn read() -> Result<Self> {
         let mut interfaces = Vec::new();
+        let mut ids = BTreeMap::new();
         for i in ip_json(&["-details", "address", "show"])? {
             let name = field(&i, "ifname");
             if !ifname(name) {
@@ -195,6 +258,7 @@ impl Snapshot {
                     .unwrap_or_else(|| match field(&i, "link_type") {
                         // `ip -N` prints the numeric ARPHRD_ETHER.
                         "ether" | "[1]" | "1" => "ethernet",
+                        "ppp" | "[512]" | "512" => "ppp",
                         other => other,
                     })
                     .into(),
@@ -215,6 +279,11 @@ impl Snapshot {
                     }
                     .push(format!("{addr}/{prefix}"));
                 }
+            }
+            if iface.kind == "xfrm"
+                && let Some(id) = num(&i["linkinfo"]["info_data"]["if_id"])
+            {
+                ids.insert(iface.name.clone(), id);
             }
             interfaces.push(iface);
         }
@@ -283,20 +352,25 @@ impl Snapshot {
             routes.entry(dev).or_default().push(r);
         }
         for i in &mut interfaces {
-            let entries = routes.get(&i.name).into_iter().flatten();
-            i.default4 = entries
-                .clone()
-                .any(|r| r.family == "-4" && r.destination == "default");
-            i.default6 = entries
-                .clone()
-                .any(|r| r.family == "-6" && r.destination == "default");
+            let entries = routes.get(&i.name).map(Vec::as_slice).unwrap_or_default();
+            i.default4 = full_route(entries, "-4");
+            i.default6 = full_route(entries, "-6");
         }
         let ports = interfaces
             .iter()
             .filter(|i| tunnel::is_kernel_tunnel(&i.kind))
             .map(|i| (i.name.clone(), tunnel::listen_port(&i.kind, &i.name).ok()))
             .collect();
+        let xfrm = if ids.is_empty() {
+            BTreeMap::new()
+        } else {
+            xfrm_policies(
+                &ip(&["xfrm", "policy", "list", "dir", "out"]).unwrap_or_default(),
+                &ids,
+            )
+        };
         Ok(Self {
+            xfrm,
             policy,
             interfaces,
             routes,
@@ -307,6 +381,27 @@ impl Snapshot {
 }
 
 impl Snapshot {
+    // A route is a local observation, not a remote reachability guarantee.
+    fn usable(&self, c: &Config, dev: &str, full: bool) -> bool {
+        let Some(iface) = self.interfaces.iter().find(|i| i.name == dev && i.up) else {
+            return false;
+        };
+        let v4 = c
+            .gateways
+            .get(dev)
+            .map_or(iface.default4, |ip| iface.on_link(*ip).is_some());
+        v4 || iface.default6 || (!full && self.routes.get(dev).is_some_and(|r| !r.is_empty()))
+    }
+    fn exit(&self, c: &Config, g: &Group) -> Exit {
+        if self.usable(c, &g.interface, g.fallback != Fallback::Block) {
+            return Exit::Primary(g.interface.clone());
+        }
+        match &g.fallback {
+            Fallback::Backup(dev) if self.usable(c, dev, true) => Exit::Backup(dev.clone()),
+            Fallback::System => Exit::System,
+            _ => Exit::Blocked,
+        }
+    }
     /// Attached subnets and private networks behind a router, without tunnel exclusions.
     pub fn networks(&self) -> Vec<Direct> {
         let mut out = Vec::new();
@@ -529,6 +624,8 @@ enum Matcher {
     Network(IpNet),
     Domain(BTreeSet<IpAddr>),
     Cgroup(String, u64),
+    System(String, u64),
+    Stop(String, u64),
     /// One destination network of an application, matched before its general rule.
     CgroupNetwork(String, IpNet),
     CgroupBlocked(String, IpNet),
@@ -563,6 +660,8 @@ impl std::fmt::Display for Diagnostic {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
+    xfrm: XfrmPolicies,
+    pub exits: BTreeMap<String, Exit>,
     paths: Vec<(Matcher, String)>,
     routes: BTreeMap<String, Vec<Route>>,
     /// Source ports of encrypted tunnel packets, which always follow the system routes.
@@ -595,6 +694,16 @@ fn add_interface(out: &mut Plan, config: &Config, snap: &Snapshot, dev: &String)
     }
     let mut current = snap.routes.get(dev).cloned().unwrap_or_default();
     let iface = snap.interfaces.iter().find(|i| &i.name == dev);
+    if iface.is_some_and(|i| i.kind == "xfrm") {
+        if let Some(policies) = snap.xfrm.get(dev) {
+            out.xfrm.insert(dev.clone(), policies.clone());
+        } else {
+            out.warnings.push(Diagnostic::new(||tfmt!(
+                "{dev}: не подтверждена исходящая политика ESP с if_id, reqid и адресом узла. Проверка выхода остаётся включённой.",
+                "{dev}: no confirmed outbound ESP policy with if_id, reqid and peer. Egress guard remains active."
+            )));
+        }
+    }
     if let Some(gateway) = config.gateways.get(dev) {
         // The chosen gateway replaces any system default, even while unreachable.
         current.retain(|r| r.family != "-4" || r.destination != "default");
@@ -659,6 +768,8 @@ pub fn plan(
     require_new_dns: bool,
 ) -> Result<Plan> {
     let mut out = Plan {
+        xfrm: Default::default(),
+        exits: BTreeMap::new(),
         paths: vec![],
         routes: BTreeMap::new(),
         ports: snap
@@ -720,9 +831,39 @@ pub fn plan(
         }
     }
     let now = follow_networks(config, snap, previous)?;
+    for g in &config.groups {
+        if !config
+            .rules
+            .iter()
+            .any(|r| r.enabled && r.group.as_ref() == Some(&g.name))
+        {
+            continue;
+        }
+        let exit = snap.exit(config, g);
+        if !matches!(exit, Exit::Primary(_)) {
+            out.warnings.push(Diagnostic::new(|| {
+                tfmt!(
+                    "Группа {}: основной выход {} недоступен. Решение: {}.",
+                    "Group {}: primary exit {} unavailable. Decision: {}.",
+                    g.name,
+                    g.interface,
+                    exit.label()
+                )
+            }));
+        }
+        out.exits.insert(g.name.clone(), exit);
+    }
     let mut missing = BTreeSet::new();
     for r in config.rules.iter().filter(|r| r.enabled) {
-        let dev = &r.interface;
+        let decision = r
+            .group
+            .as_ref()
+            .and_then(|name| out.exits.get(name))
+            .cloned();
+        let dev = match &decision {
+            Some(Exit::Backup(dev)) => dev,
+            _ => &r.interface,
+        };
         let mut expanded = BTreeMap::<IpNet, (&String, bool)>::new();
         for d in &r.direct {
             add_interface(&mut out, config, snap, &d.interface);
@@ -765,7 +906,9 @@ pub fn plan(
                 }
             }
         }
-        add_interface(&mut out, config, snap, dev);
+        if !matches!(decision, Some(Exit::System | Exit::Blocked)) {
+            add_interface(&mut out, config, snap, dev);
+        }
         let m = match r.kind {
             Kind::Network => Matcher::Network(r.value.parse()?),
             Kind::Domain => match cache.get(&r.value) {
@@ -785,7 +928,11 @@ pub fn plan(
                         };
                         out.paths.push((m, iface.clone()));
                     }
-                    Matcher::Cgroup(r.value.clone(), inode)
+                    match decision {
+                        Some(Exit::System) => Matcher::System(r.value.clone(), inode),
+                        Some(Exit::Blocked) => Matcher::Stop(r.value.clone(), inode),
+                        _ => Matcher::Cgroup(r.value.clone(), inode),
+                    }
                 }
                 None => {
                     out.warnings.push(Diagnostic::new(|| tfmt!(
@@ -812,14 +959,89 @@ pub fn plan(
 }
 
 impl Plan {
+    pub fn exit_changed(&self, c: &Config, snap: &Snapshot) -> bool {
+        c.groups.iter().any(|g| {
+            self.exits
+                .get(&g.name)
+                .is_some_and(|e| *e != snap.exit(c, g))
+        })
+    }
     pub fn same_rules(&self, other: &Self) -> bool {
-        self.paths == other.paths && self.routes == other.routes && self.ports == other.ports
+        self.paths == other.paths
+            && self.routes == other.routes
+            && self.ports == other.ports
+            && self.xfrm == other.xfrm
     }
     pub fn ready(&self, path: &str) -> bool {
-        self.paths.iter().any(|(m, _)| matches!(m, Matcher::Cgroup(p, i) if p == path && Some(*i) == cgroup_inode(path)))
+        self.paths.iter().any(|(m, _)| matches!(m, Matcher::Cgroup(p, i)|Matcher::System(p,i)|Matcher::Stop(p,i) if p == path && Some(*i) == cgroup_inode(path)))
+    }
+    pub fn trace(&self, path: &str, addr: IpAddr, demo: bool) -> Result<Value> {
+        let mut mode = "system";
+        let mut target = None;
+        for (matcher, dev) in &self.paths {
+            mode = match matcher {
+                Matcher::Network(net) if net.contains(&addr) => "network",
+                Matcher::Domain(ips) if ips.contains(&addr) => "domain",
+                Matcher::CgroupNetwork(p, net) if p == path && net.contains(&addr) => "direct",
+                Matcher::CgroupBlocked(p, net) if p == path && net.contains(&addr) => "blocked",
+                Matcher::Stop(p, _) if p == path => "blocked",
+                Matcher::System(p, _) if p == path => "system",
+                Matcher::Cgroup(p, _) if p == path => "application",
+                _ => continue,
+            };
+            if !matches!(mode, "system" | "blocked") {
+                target = Some(dev);
+            }
+            break;
+        }
+        let mut report =
+            serde_json::json!({"destination":addr,"decision":mode,"interface":target,"demo":demo});
+        if demo || mode == "blocked" {
+            return Ok(report);
+        }
+        let bank = Kernel::bank()?.context(tr!("Нет активной политики", "No active policy"))?;
+        let address = addr.to_string();
+        let mut args = vec![
+            if addr.is_ipv4() { "-4" } else { "-6" },
+            "route",
+            "get",
+            &address,
+        ];
+        let mark_text;
+        if let Some(dev) = target {
+            let slot = bank * WIDTH
+                + self
+                    .routes
+                    .keys()
+                    .position(|d| d == dev)
+                    .context("Missing route table")?;
+            mark_text = mark(slot).to_string();
+            args.extend(["mark", &mark_text]);
+            report["table"] = table_id(slot).into();
+        }
+        match ip_json(&args) {
+            Ok(rows) if !rows.is_empty() => {
+                let kernel = &rows[0];
+                report["kernel_interface"] = kernel["dev"].clone();
+                report["gateway"] = kernel["gateway"].clone();
+                report["source"] = kernel["prefsrc"].clone();
+                report["egress_guard"] =
+                    if target.is_some_and(|d| kernel["dev"].as_str() != Some(d.as_str())) {
+                        "mismatch"
+                    } else {
+                        "ok"
+                    }
+                    .into();
+            }
+            _ => report["lookup"] = "unavailable".into(),
+        }
+        Ok(report)
     }
     pub fn preview(&self) -> String {
         let mut out = String::new();
+        for (name, exit) in &self.exits {
+            let _ = writeln!(out, "# {name}: {}", exit.label());
+        }
         for (dev, routes) in &self.routes {
             let _ = writeln!(out, "# {dev}");
             for r in routes {
@@ -862,9 +1084,21 @@ impl Plan {
             .map(|(i, dev)| (dev, bank * WIDTH + i))
             .collect();
         for (m, dev) in &self.paths {
-            let mark = mark(slots[dev]);
             let mut statements = Vec::new();
             match m {
+                Matcher::System(path, _) | Matcher::Stop(path, _) => {
+                    let verdict = if matches!(m, Matcher::System(..)) {
+                        "return"
+                    } else {
+                        "drop"
+                    };
+                    let _ = writeln!(
+                        out,
+                        "  ct direction original {} counter {verdict}",
+                        cgroup_match(path)
+                    );
+                    continue;
+                }
                 Matcher::Network(net) => statements.push(daddr(net)),
                 Matcher::CgroupNetwork(path, net) => {
                     statements.push(format!("{} {}", cgroup_match(path), daddr(net)));
@@ -896,6 +1130,7 @@ impl Plan {
                 Matcher::Cgroup(path, _) => statements.push(cgroup_match(path)),
             }
             for stmt in statements {
+                let mark = mark(slots[dev]);
                 let _ = writeln!(
                     out,
                     "  ct direction original {stmt} counter meta mark set (meta mark & {:#x}) | {mark:#x} return",
@@ -907,6 +1142,17 @@ impl Plan {
             " }\n chain guard {\n  type filter hook postrouting priority -10; policy accept;\n",
         );
         for (dev, s) in &slots {
+            // XFRM reinjects the inner packet on its physical carrier before
+            // encapsulation. Require a matching pending transform, not just ESP.
+            for (reqid, peer) in self.xfrm.get(*dev).into_iter().flatten() {
+                let family = if peer.is_ipv4() { "ip" } else { "ip6" };
+                let _ = writeln!(
+                    out,
+                    "  meta mark & {MASK:#x} == {:#x} ipsec out reqid {reqid} ipsec out {family} daddr {peer} counter meta mark set meta mark & {:#x} return",
+                    mark(*s),
+                    !MASK
+                );
+            }
             let _ = writeln!(
                 out,
                 "  meta mark & {MASK:#x} == {:#x} oifname != \"{dev}\" counter drop",
@@ -1171,6 +1417,8 @@ mod tests {
     #[test]
     fn ordered_rules_and_dual_stack_and_egress_guard() {
         let p = Plan {
+            xfrm: Default::default(),
+            exits: Default::default(),
             paths: vec![
                 (
                     Matcher::Network("198.51.100.0/24".parse().unwrap()),
@@ -1205,6 +1453,106 @@ mod tests {
         assert!(s.contains("oifname != \"eth0\" counter drop"));
     }
     #[test]
+    fn xfrm_only_uses_outbound_tunnel_policy_bound_to_device() {
+        let ids = [("ipsec0".to_owned(), 42)].into();
+        let valid = "src 0.0.0.0/0 dst 0.0.0.0/0\n dir out priority 0\n tmpl src 192.0.2.2 dst 192.0.2.3\n proto esp reqid 13 mode tunnel\n if_id 0x2a";
+        let parsed = xfrm_policies(valid, &ids);
+        assert_eq!(
+            parsed["ipsec0"],
+            [(13, "192.0.2.3".parse().unwrap())].into()
+        );
+        for bad in [
+            valid.replace("dir out", "dir in"),
+            valid.replace("0x2a", "0x2b"),
+            valid.replace("13", "0"),
+            valid.replace("tunnel", "transport"),
+            valid.replace("192.0.2.3", "0.0.0.0"),
+        ] {
+            assert!(xfrm_policies(&bad, &ids).is_empty());
+        }
+    }
+    #[test]
+    fn routed_client_fixtures_and_failback() {
+        for (kind, dev, style) in [
+            ("tun", "tun0", "openvpn"),
+            ("tun", "oc0", "openconnect"),
+            ("tun", "xray0", "xray"),
+            ("ppp", "ppp0", "sstp"),
+            ("xfrm", "ipsec0", "ipsec"),
+        ] {
+            let config=serde_json::from_value::<Config>(serde_json::json!({
+                "groups":[{"name":"Work","interface":dev,"fallback":{"backup":"wg1"}}],
+                "rules":[{"name":"App","kind":"app","value":"/test.slice","interface":dev,"group":"Work"}]
+            })).unwrap().normalized().unwrap();
+            let route = |dst: &str| Route {
+                family: "-4",
+                destination: dst.to_owned(),
+                gateway: None,
+                source: None,
+                metric: 5,
+            };
+            let routes = match style {
+                "openvpn" => vec![route("0.0.0.0/1"), route("128.0.0.0/1")],
+                "openconnect" | "ipsec" => vec![route("10.0.0.0/8")],
+                _ => vec![route("default")],
+            };
+            let full = full_route(&routes, "-4");
+            assert_eq!(full, !matches!(style, "openconnect" | "ipsec"));
+            let iface = |name: &str, up: bool, v4: bool| Interface {
+                name: name.into(),
+                kind: kind.into(),
+                up,
+                ipv4: vec![],
+                ipv6: vec![],
+                default4: v4,
+                default6: false,
+            };
+            let mut snap = Snapshot {
+                xfrm: Default::default(),
+                policy: Policy::default(),
+                interfaces: vec![iface(dev, true, full), iface("wg1", true, true)],
+                routes: [
+                    (dev.to_owned(), routes),
+                    ("wg1".into(), vec![route("default")]),
+                ]
+                .into(),
+                ports: Default::default(),
+                early_policy: false,
+            };
+            let g = &config.groups[0];
+            let backup = Exit::Backup("wg1".into());
+            assert_eq!(
+                snap.exit(&config, g),
+                if full {
+                    Exit::Primary(dev.to_owned())
+                } else {
+                    backup.clone()
+                }
+            );
+            let mut legacy = g.clone();
+            legacy.fallback = Fallback::Block;
+            assert_eq!(snap.exit(&config, &legacy), Exit::Primary(dev.to_owned()));
+            snap.interfaces[0].up = false;
+            assert_eq!(snap.exit(&config, g), backup);
+            snap.interfaces.remove(0);
+            snap.interfaces[0].up = false;
+            assert_eq!(snap.exit(&config, g), Exit::Blocked);
+            let mut system = g.clone();
+            system.fallback = Fallback::System;
+            assert_eq!(snap.exit(&config, &system), Exit::System);
+            snap.interfaces.push(iface(dev, true, true));
+            assert_eq!(snap.exit(&config, g), Exit::Primary(dev.to_owned()));
+        }
+        let half = Route {
+            family: "-4",
+            destination: "0.0.0.0/1".into(),
+            gateway: None,
+            source: None,
+            metric: 0,
+        };
+        assert!(!full_route(&[half], "-4"));
+    }
+    #[test]
     fn chosen_gateway_replaces_default_and_fails_closed() {
         let route = |family, destination: &str, gateway: Option<&str>| Route {
             family,
@@ -1214,6 +1562,7 @@ mod tests {
             metric: 5,
         };
         let snap = Snapshot {
+            xfrm: Default::default(),
             policy: Policy::default(),
             interfaces: vec![Interface {
                 name: "zt0".into(),
@@ -1294,6 +1643,7 @@ mod tests {
         let mut public = route("91.108.4.0/22");
         public.source = None;
         let snap = Snapshot {
+            xfrm: Default::default(),
             policy: Policy::default(),
             interfaces: vec![iface("awg0"), iface("eth0"), iface("zt0")],
             routes: [
@@ -1312,6 +1662,7 @@ mod tests {
         assert_eq!(offered, ["10.55.0.0/24@zt0", "192.168.44.0/24@eth0"]);
         // The root cgroup always exists, which makes the rule installable in a test.
         let config = Config {
+            connections: Default::default(),
             rules: vec![crate::model::Rule {
                 name: "app".into(),
                 enabled: true,
@@ -1356,6 +1707,7 @@ mod tests {
             metric: 0,
         };
         let mut snap = Snapshot {
+            xfrm: Default::default(),
             policy: Policy::default(),
             routes: [(
                 "lan0".into(),
@@ -1416,6 +1768,8 @@ mod tests {
     fn intact_requires_an_owned_selector_in_each_family_and_slot() {
         use serde_json::json;
         let plan = Plan {
+            xfrm: Default::default(),
+            exits: Default::default(),
             paths: vec![],
             routes: [("eth0".into(), vec![]), ("vpn0".into(), vec![])].into(),
             ports: BTreeSet::new(),

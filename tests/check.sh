@@ -7,6 +7,7 @@ export NODE_PATH=${NODE_PATH:-"$PWD/target/ui/node_modules"}
 for f in tests/*.sh ports/*.sh install.sh build-deb.sh debian/splittun-setup; do bash -n "$f"; done
 for f in debian/postinst debian/prerm debian/postrm; do sh -n "$f"; done
 node --check web/app.js
+gcc -Wall -Werror -fsyntax-only tests/link-fixture.c
 cargo fmt --check
 export STRICT=1
 cargo clippy --locked --no-default-features --all-targets -- -D warnings

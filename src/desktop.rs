@@ -72,6 +72,10 @@ pub enum Target<'a> {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DesktopRequest {
+    Trace {
+        id: String,
+        address: std::net::IpAddr,
+    },
     List,
     #[cfg(feature = "desktop")]
     Icons,
@@ -107,12 +111,13 @@ pub enum DesktopRequest {
 #[derive(Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum DesktopResponse {
+    Route(serde_json::Value),
     Apps(Vec<Item>),
     #[cfg(feature = "desktop")]
     Icons(BTreeMap<String, Vec<u8>>),
     #[cfg(feature = "desktop")]
     Startup(crate::login::Settings),
-    Status(Status),
+    Status(Box<Status>),
     Launched,
     /// The application starts through SplitTun as soon as its current copy is closed.
     Waiting,
@@ -132,7 +137,7 @@ fn slug(id: &str) -> String {
     format!("xdg_{n:016x}")
 }
 
-fn path_for(id: &str) -> String {
+pub(crate) fn path_for(id: &str) -> String {
     let uid = unsafe { libc::geteuid() };
     format!(
         "/user.slice/user-{uid}.slice/user@{uid}.service/splittun.slice/splittun-{}.slice",
@@ -1502,6 +1507,22 @@ pub fn log(text: &str) {
 
 pub fn handle(socket: &Path, req: DesktopRequest) -> Result<DesktopResponse> {
     Ok(match req {
+        DesktopRequest::Trace { id, address } => {
+            ensure!(
+                catalog().contains_key(&id),
+                tr!("Ярлык не найден", "Desktop entry not found")
+            );
+            match service::rpc(
+                socket,
+                Request::Route {
+                    path: path_for(&id),
+                    address,
+                },
+            )? {
+                Response::Route(data) => DesktopResponse::Route(data),
+                _ => bail!(tr!("Неверный ответ службы", "Unexpected service response")),
+            }
+        }
         DesktopRequest::List => DesktopResponse::Apps(list(&service::status(socket)?)),
         #[cfg(feature = "desktop")]
         DesktopRequest::Icons => {
@@ -1538,7 +1559,7 @@ pub fn handle(socket: &Path, req: DesktopRequest) -> Result<DesktopResponse> {
                 (None, Some(name)) => Some(Target::Interface(name, &direct)),
                 (None, None) => None,
             };
-            DesktopResponse::Status(assign(socket, revision, &ids, target)?)
+            DesktopResponse::Status(Box::new(assign(socket, revision, &ids, target)?))
         }
         DesktopRequest::LaunchGroup { group } => {
             let done = launch_group(socket, &group, log)?;
@@ -1690,6 +1711,7 @@ mod tests {
             });
         }
         let mut state = Status {
+            exits: Default::default(),
             state: StateFile {
                 active: Some(config),
                 ..StateFile::default()
@@ -1953,9 +1975,11 @@ mod tests {
         ];
         let first = update(
             Config {
+                connections: Default::default(),
                 rules: vec![net.clone()],
                 gateways: BTreeMap::new(),
                 groups: vec![Group {
+                    fallback: Fallback::Block,
                     name: "VPN".into(),
                     interface: "tun7".into(),
                     local_dns: vec![],

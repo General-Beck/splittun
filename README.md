@@ -90,9 +90,46 @@ Copy the printed command into a second terminal. You can replace `web` with `tui
 
 </details>
 
+## Connection names and automatic failover
+
+Open **Interfaces → Name connections** to give devices friendly labels. Then choose **App groups → Edit** and set the action on primary route loss. A label is not an identity check: the group stays bound to the exact Linux device name, even if it disappears and comes back. If the client recreates a device with a different name, select it again. SplitTun never guesses which similarly named tunnel to trust.
+
+| Action | When the primary is unavailable |
+|---|---|
+| Block (default) | No fallback. Keep the primary's available routes, including corporate subnets. Missing destinations stay blocked. |
+| Backup | Use the selected secondary device. If neither exit qualifies, block traffic. |
+| System | Explicitly allow the host's normal routing, which may send traffic outside the VPN. |
+
+For Backup and System, a qualifying exit needs a usable IPv4 or IPv6 default, a pair of covering /1 routes, or a configured on-link IPv4 gateway. A subnet-only tunnel does not qualify for automatic failover. The decision is per group, not per IP family. A missing family on the selected VPN does not silently switch to another network. Direct-network rules retain priority.
+
+The daemon checks opted-in groups every five seconds and returns to the primary automatically. The regular policy refresh still runs every 30 seconds. This is route detection, not a remote health probe. A stalled peer with intact local routes may not trigger a switch. Reconnect applications after a path change if necessary.
+
+```bash
+splittun connections
+splittun connection-name awg0 Office
+splittun connection-name wg1 Standby
+splittun group-save Work @Office --allow eth0 --allow zt0 --backup @Standby
+splittun preview
+```
+
+Use real names. `group-save` replaces the direct network list; include every network you want to keep. Omit the fallback options on an existing group to retain its setting. Use `--on-loss block` to remove the backup or `--on-loss system` to permit normal host routing. Check the entire draft before `splittun apply`.
+
+In the TUI press **g**, use the left/right arrows to select a candidate backup and press **p** for groups. On an existing group, **b** assigns that backup, **x** chooses blocking and uppercase **S** permits system routes. These keys only edit the draft.
+
+### Which way will my app go?
+
+Use `splittun connections` or refresh the Web view for the installed exit. For a running managed app, use **Networks → Check an active route** or run:
+
+```bash
+splittun profile firefox.desktop
+splittun route firefox.desktop 192.0.2.8
+```
+
+Replace the example IP with the actual remote destination. The lookup uses ordered rules, the app cgroup and the active routing mark. It reports the policy decision, kernel interface, gateway and table when available. It is not a packet capture or a reachability test. The query does not change routes.
+
 ## Choose an edition
 
-This page describes **0.10.0 on main**. The 0.9.0 CLI release does not include TUI or Web. For 0.10.0 use matching [CI artifacts](https://github.com/General-Beck/splittun/actions/workflows/ci.yml) or [build from source](PORTS.md) if the version is not yet in Releases.
+This page describes **0.11.0 on main**. The 0.9.0 CLI release does not include TUI or Web. For 0.11.0 use matching [CI artifacts](https://github.com/General-Beck/splittun/actions/workflows/ci.yml) or [build from source](PORTS.md) if the version is not yet in Releases.
 
 | Install one package | Interfaces | Use case |
 |---|---|---|
@@ -109,7 +146,7 @@ Use a matching DEB and SHA256SUMS from the same build. For [Releases](https://gi
 
 ```bash
 package=splittun-cli
-deb="./${package}_0.10.0-1_$(dpkg --print-architecture).deb"
+deb="./${package}_0.11.0-1_$(dpkg --print-architecture).deb"
 grep -F "  ${deb#./}" SHA256SUMS | sha256sum -c -
 apt -s install "$deb"
 sudo apt install "$deb"
@@ -125,7 +162,7 @@ splittun status
 splittun networks
 ```
 
-For an existing installation, [back up the state and follow the upgrade instructions](ports/INSTALL.md). Restart the daemon before using the 0.10 client. Do not apply a pending draft just to upgrade.
+For an existing installation, [back up the state and follow the upgrade instructions](ports/INSTALL.md). Restart the daemon before using the 0.11 client. Do not apply a pending draft just to upgrade.
 
 ## Launch requirements
 

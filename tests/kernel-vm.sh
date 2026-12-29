@@ -75,6 +75,10 @@ fetch() { curl --noproxy '*' -fsS --max-time 3 "http://$1:8088/"; }
 [[ $(fetch 198.51.100.10) == lan ]]
 [[ $(fetch '[2001:db8:ffff::10]') == lan ]]
 printf '%s\n' 'PASS: unmarked traffic uses LAN'
+if [[ -f /vm-splittun/lab ]]; then
+    source /vm-splittun/lab
+    exit 0
+fi
 cat >/vm-splittun/rules.json <<'RULES'
 {"rules":[
   {"name":"IPv4","enabled":true,"kind":"network","value":"198.51.100.10/32","interface":"vpn0"},
@@ -161,6 +165,44 @@ splittun apply >/dev/null
 [[ $(fetch 198.51.100.11) == vpn ]]
 printf '%s\n' 'PASS: one network rule opens the LAN for every program'
 ip rule del pref 9990
+# Primary and backup lead to different HTTP peers with the same address.
+cat >/vm-splittun/fallback.json <<'RULES'
+{"connections":{"vpn0":"Office","wan0":"Home"},"groups":[{"name":"Work","interface":"vpn0","fallback":{"backup":"wan0"},"direct":[{"interface":"wan0"}]}],
+"rules":[{"name":"App","kind":"app","value":"/app@demo.service","interface":"vpn0","group":"Work"}]}
+RULES
+splittun import /vm-splittun/fallback.json >/dev/null
+splittun apply >/dev/null
+trace_app() { splittun route /app@demo.service "$1"; }
+await_exit() {
+    for _ in {1..28}; do
+        if splittun connections | grep -F "Work" | grep -F "$1" >/dev/null; then return; fi
+        sleep .5
+    done
+    splittun connections; return 1
+}
+[[ $(in_app 198.51.100.13) == vpn && $(fetch 198.51.100.13) == lan ]]
+trace_app 198.51.100.13 | grep -F '"kernel_interface": "vpn0"' >/dev/null
+trace_app 10.51.0.2 | grep -F '"decision": "direct"' >/dev/null
+ip route del default via 10.52.0.2 dev vpn0 table 1001
+ip -6 route del default via 2001:db8:52::2 dev vpn0 table 1001
+await_exit "backup: wan0"
+[[ $(in_app 198.51.100.13) == lan && $(in_app '[2001:db8:ffff::10]') == lan ]]
+trace_app 198.51.100.13 | grep -F '"kernel_interface": "wan0"' >/dev/null
+splittun group-save Work @Office --allow wan0 --backup missing0 >/dev/null
+[[ $(in_app 198.51.100.13) == lan ]]
+splittun apply >/dev/null
+if in_app 198.51.100.13 >/dev/null 2>&1; then echo 'FAIL: lost backup did not block'; exit 1; fi
+trace_app 198.51.100.13 | grep -F '"decision": "blocked"' >/dev/null
+[[ $(in_app 10.51.0.2) == lan ]]
+splittun group-save Work @Office --allow wan0 --on-loss system >/dev/null
+splittun apply >/dev/null
+[[ $(in_app 198.51.100.13) == lan ]]
+trace_app 198.51.100.13 | grep -F '"decision": "system"' >/dev/null
+ip route add default via 10.52.0.2 dev vpn0 table 1001
+ip -6 route add default via 2001:db8:52::2 dev vpn0 table 1001
+await_exit "primary: vpn0"
+[[ $(in_app 198.51.100.13) == vpn && $(in_app 10.51.0.2) == lan ]]
+echo 'PASS: group failover, direct networks, both links lost, explicit system, automatic failback and marked lookup'
 splittun import /vm-splittun/rules.json >/dev/null
 splittun apply >/dev/null
 

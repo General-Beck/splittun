@@ -429,6 +429,7 @@ impl Controller {
     // the authoritative state and never claim an unverified live installation.
     fn report(&self) -> Response {
         let mut status = Status {
+            exits: Default::default(),
             state: self.disk.state.clone(),
             networks: vec![],
             interfaces: vec![],
@@ -453,6 +454,9 @@ impl Controller {
         let observed = Snapshot::read().and_then(|snap| {
             if let Some(plan) = &self.current {
                 status.installed = self.demo || Kernel::intact(plan, Some(&snap))?;
+                if status.installed {
+                    status.exits = plan.exits.clone();
+                }
             }
             status.networks = snap.networks();
             status.interfaces = snap.interfaces;
@@ -468,6 +472,41 @@ impl Controller {
     }
     fn execute(&mut self, req: Request) -> Result<Response> {
         match req {
+            Request::Route { path, address } => {
+                ensure!(cgroup(&path), tr!("Неверная cgroup", "Invalid cgroup"));
+                let plan = self
+                    .current
+                    .as_ref()
+                    .context(tr!("Нет действующей политики", "No active policy"))?;
+                ensure!(
+                    self.demo || Kernel::intact(plan, None)?,
+                    tr!("Сначала обновите политику", "Refresh the policy first")
+                );
+                ensure!(
+                    plan.ready(&path),
+                    tr!(
+                        "Запустите приложение через SplitTun, затем обновите правила",
+                        "Start the app through SplitTun and refresh first"
+                    )
+                );
+                ensure!(
+                    !address.is_loopback() && !address.is_multicast() && !address.is_unspecified(),
+                    tr!(
+                        "Нужен адрес удалённого узла",
+                        "Use a remote unicast address"
+                    )
+                );
+                let snapshot = Snapshot::read()?;
+                ensure!(
+                    !snapshot
+                        .interfaces
+                        .iter()
+                        .flat_map(|i| i.ipv4.iter().chain(&i.ipv6))
+                        .any(|n| n.split('/').next().and_then(|a| a.parse().ok()) == Some(address)),
+                    tr!("Это локальный адрес хоста", "This is a host-local address")
+                );
+                return Ok(Response::Route(plan.trace(&path, address, self.demo)?));
+            }
             Request::Status => {}
             Request::Preview => {
                 let snap = Snapshot::read()?;
@@ -675,11 +714,27 @@ pub fn daemon(socket: &Path, state: PathBuf, demo: bool) -> Result<()> {
     let ctl = Arc::new(Mutex::new(controller));
     let poll = ctl.clone();
     std::thread::spawn(move || {
+        let mut ticks = 0;
         loop {
-            std::thread::sleep(Duration::from_secs(30));
+            std::thread::sleep(Duration::from_secs(5));
             let Ok(mut ctl) = poll.lock() else {
                 return;
             };
+            ticks = (ticks + 1) % 6;
+            if ticks != 0 {
+                // Only re-resolve DNS or rewrite a policy early when the group decision changes.
+                let Some(active) = ctl.disk.state.active.as_ref() else {
+                    continue;
+                };
+                if !active.groups.iter().any(|g| g.fallback != Fallback::Block) {
+                    continue;
+                }
+                if let (Some(plan), Ok(snap)) = (&ctl.current, Snapshot::read())
+                    && !plan.exit_changed(active, &snap)
+                {
+                    continue;
+                }
+            }
             if let Err(e) = ctl.refresh() {
                 let msg = Diagnostic::new(|| {
                     tfmt!(

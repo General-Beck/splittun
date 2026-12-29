@@ -38,6 +38,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum CliCommand {
+    #[command(about=tr!("Задать имя подключения в черновике (без имени удалить метку)","Name a connection in the draft (omit name to clear)"))]
+    ConnectionName {
+        interface: String,
+        name: Option<String>,
+    },
+    #[command(about=tr!("Состояние подключений и выбранные выходы групп","Connection status and effective group exits"))]
+    Connections,
+    #[command(about=tr!("Проверить маршрут приложения к IP без отправки пакетов","Look up an app route to an IP without sending traffic"))]
+    Route {
+        app: String,
+        address: std::net::IpAddr,
+    },
     #[command(about = tr!("О программе и архитектуре сборки (без обращения к службе)", "Show build information without contacting the daemon"))]
     About {
         #[arg(help = tr!("Вывести метаданные сборки в JSON", "Print build metadata as JSON"))]
@@ -98,6 +110,10 @@ enum CliCommand {
     GroupSave {
         name: String,
         interface: String,
+        #[arg(long,conflicts_with="on_loss",help=tr!("Резервный интерфейс при потере маршрута","Backup interface on route loss"))]
+        backup: Option<String>,
+        #[arg(long,value_parser=["block","system"],help=tr!("При потере выхода: блокировать или разрешить системную сеть","On loss: block or explicitly allow system routing"))]
+        on_loss: Option<String>,
         #[arg(help = tr!("Прямая сеть по интерфейсу (можно повторять)", "Additional direct network or interface (repeatable)"))]
         #[arg(long = "allow", value_name = tr!("ИНТЕРФЕЙС", "INTERFACE"))]
         allow: Vec<Direct>,
@@ -353,6 +369,56 @@ fn main() -> Result<()> {
         }
     };
     match cli.command {
+        CliCommand::ConnectionName { interface, name } => edit_groups(socket, |draft| {
+            if let Some(name) = name {
+                draft.connections.insert(interface, name);
+            } else {
+                draft.connections.remove(&interface);
+            }
+            Ok(())
+        }),
+        CliCommand::Connections => {
+            let s = service::status(socket)?;
+            for i in &s.interfaces {
+                println!(
+                    "{} | {} | {} | IPv4 {} | IPv6 {}",
+                    s.state.draft.label(&i.name),
+                    i.kind,
+                    if i.up { "UP" } else { "DOWN" },
+                    if i.default4 { "default" } else { "-" },
+                    if i.default6 { "default" } else { "-" }
+                );
+            }
+            for dev in s
+                .state
+                .draft
+                .connections
+                .keys()
+                .filter(|d| !s.interfaces.iter().any(|i| &i.name == *d))
+            {
+                println!(
+                    "{} | {}",
+                    s.state.draft.label(dev),
+                    tr!("отсутствует", "absent")
+                );
+            }
+            for (name, exit) in s.exits {
+                println!("{name} → {}", exit.label());
+            }
+            Ok(())
+        }
+        CliCommand::Route { app, address } => {
+            let path = if app.starts_with('/') {
+                app
+            } else {
+                desktop::path_for(&app)
+            };
+            match service::rpc(socket, Request::Route { path, address })? {
+                Response::Route(v) => println!("{}", serde_json::to_string_pretty(&v)?),
+                _ => bail!(tr!("Неверный ответ службы", "Unexpected service response")),
+            }
+            Ok(())
+        }
         CliCommand::About { json } => {
             if json {
                 println!("{}", serde_json::to_string_pretty(&about::info())?);
@@ -418,7 +484,15 @@ fn main() -> Result<()> {
             let state = service::status(socket)?;
             let items = desktop::list(&state);
             for g in &state.state.draft.groups {
-                println!("{} → {}", g.name, network_name(&g.interface));
+                println!(
+                    "{} → {} · {}",
+                    g.name,
+                    state.state.draft.label(&g.interface),
+                    g.fallback.label()
+                );
+                if let Some(exit) = state.exits.get(&g.name) {
+                    println!("    {}: {}", tr!("активно", "active"), exit.label());
+                }
                 for d in &g.direct {
                     println!("{}", tfmt!("    напрямую: {}", "    direct: {}", d.label()));
                 }
@@ -435,13 +509,31 @@ fn main() -> Result<()> {
             name,
             mut interface,
             mut allow,
+            backup,
+            on_loss,
         } => edit_groups(socket, |draft| {
+            interface = draft.by_label(&interface)?;
+            let fallback = if let Some(dev) = backup {
+                Fallback::Backup(draft.by_label(&dev)?)
+            } else {
+                match on_loss.as_deref() {
+                    Some("system") => Fallback::System,
+                    Some(_) => Fallback::Block,
+                    None => draft
+                        .groups
+                        .iter()
+                        .find(|g| g.name == name.trim())
+                        .map(|g| g.fallback.clone())
+                        .unwrap_or_default(),
+                }
+            };
             network_aliases(
                 &service::status(socket)?.interfaces,
                 &mut interface,
                 &mut allow,
             )?;
             draft.put_group(Group {
+                fallback,
                 name: name.trim().to_owned(),
                 interface,
                 direct: allow,
@@ -490,6 +582,9 @@ fn main() -> Result<()> {
             let dev = item
                 .active_interface
                 .context(tr!("Нет активного назначения", "No active assignment"))?;
+            if let Some(exit) = item.active_group.as_ref().and_then(|n| s.exits.get(n)) {
+                println!("{}: {}", tr!("Активный выход", "Active exit"), exit.label());
+            }
             println!(
                 "{} · {} · {}",
                 item.name,

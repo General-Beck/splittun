@@ -27,6 +27,45 @@ chmod 0755 "$root/init"
 
 keep() { cp -L --parents "$1" "$root"; }
 binaries=(/bin/busybox /bin/bash /bin/kmod /usr/bin/ip /usr/sbin/nft /usr/bin/systemd-socket-activate /usr/bin/timeout /usr/bin/curl /usr/bin/setpriv "$tool")
+extra=()
+if [[ -n ${SSTP_ROOT:-} ]]; then
+    extra+=(tun ppp_generic ppp_async ppp_mppe)
+    binaries+=(/usr/sbin/pppd /usr/bin/openssl)
+    mkdir -p "$root/usr/lib/x86_64-linux-gnu" "$root/usr/share" "$root/usr/sbin"
+    cp -a --parents /usr/lib/x86_64-linux-gnu/gconv /usr/lib/locale/C.utf8 "$root"
+    cp -a "$SSTP_ROOT/usr/libexec" "$root/usr/"
+    install -Dm644 /usr/lib/x86_64-linux-gnu/ossl-modules/legacy.so "$root/usr/libexec/sstp-ossl/legacy.so"
+    cp -a "$SSTP_ROOT/usr/share/softether-common" "$root/usr/share/"
+    cp -a "$SSTP_ROOT/usr/lib/pppd" "$root/usr/lib/"
+    cp "$SSTP_ROOT"/usr/lib/x86_64-linux-gnu/libsstp* "$root/usr/lib/x86_64-linux-gnu/"
+    cp "$SSTP_ROOT"/usr/bin/vpn{cmd,server} "$root/usr/local/bin/"
+    cp "$SSTP_ROOT/usr/sbin/sstpc" "$root/usr/sbin/"
+    for toolfile in "$SSTP_ROOT"/usr/libexec/softether/{vpnserver/vpnserver,vpncmd/vpncmd} "$SSTP_ROOT/usr/sbin/sstpc"; do
+        while IFS= read -r lib; do keep "$lib"; done < <(ldd "$toolfile" | awk '$3 ~ /^\// {print $3}')
+    done
+    cp tests/sstp-lab.sh "$root/vm-splittun/lab"
+elif [[ ${TUNNEL_LAB:-0} == 1 ]]; then
+    binaries+=(/usr/sbin/openvpn /usr/bin/openssl)
+    extra+=(tun ppp_generic xfrm_interface xfrm_user esp4 nft_xfrm)
+    if [[ -n ${XRAY_BIN:-} ]]; then
+        install -m 755 "$XRAY_BIN" "$root/usr/local/bin/xray"
+    fi
+    if [[ -n ${OC_ROOT:-} ]]; then
+        mkdir -p "$root/usr/sbin" "$root/usr/lib/x86_64-linux-gnu"
+        for program in ocserv ocserv-worker openconnect; do
+            path="$OC_ROOT/usr/sbin/$program"
+            install -m 755 "$path" "$root/usr/sbin/$program"
+            libs="$OC_ROOT/usr/lib/x86_64-linux-gnu"
+            while IFS= read -r lib; do
+                if [[ $lib == "$libs/"* ]]; then
+                    cp -L "$lib" "$root/usr/lib/x86_64-linux-gnu/"
+                else keep "$lib"; fi
+            done < <(LD_LIBRARY_PATH="$libs" ldd "$path" | awk '$3 ~ /^\// {print $3}')
+        done
+    fi
+    cp tests/tunnel-lab.sh "$root/vm-splittun/lab"
+    gcc -O2 -Wall -Werror tests/link-fixture.c -o "$root/usr/local/bin/link-fixture"
+fi
 for file in "${binaries[@]}" "$binary"; do
     if [[ $file != "$binary" ]]; then keep "$file"; fi
     while IFS= read -r lib; do [[ -n $lib ]] && keep "$lib"; done < <(ldd "$file" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if ($i ~ /^\//) print $i}')
@@ -37,7 +76,7 @@ for command in sh mount mkdir install sleep grep sed cat poweroff ip rm chmod; d
 done
 for file in /lib/modules/"$version"/modules.*; do keep "$file"; done
 while IFS= read -r module; do keep "$module"; done < <(
-    /sbin/modprobe -S "$version" --show-depends --all nf_tables nft_socket nft_fib_inet nft_masq nft_ct nft_chain_nat veth "$tunnel" |
+    /sbin/modprobe -S "$version" --show-depends --all nf_tables nft_socket nft_fib_inet nft_masq nft_ct nft_chain_nat veth "$tunnel" "${extra[@]}" |
         awk '/^insmod /{print $2}' | sort -u
 )
 (cd "$root"; find . -print0 | cpio --quiet --null -o -H newc | gzip > "$build/initramfs.gz")

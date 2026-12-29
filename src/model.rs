@@ -16,6 +16,8 @@ pub const MAX_GROUPS: usize = 16;
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub rules: Vec<Rule>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub connections: BTreeMap<String, String>,
     /// IPv4 default gateway per interface, used only in SplitTun's own tables.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub gateways: BTreeMap<String, Ipv4Addr>,
@@ -30,11 +32,55 @@ pub struct Config {
 pub struct Group {
     pub name: String,
     pub interface: String,
+    #[serde(default, skip_serializing_if = "Fallback::disabled")]
+    pub fallback: Fallback,
     /// Read 0.7 files without forwarding any legacy browser overrides.
     #[serde(default, skip_serializing)]
     pub local_dns: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub direct: Vec<Direct>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fallback {
+    #[default]
+    Block,
+    Backup(String),
+    System,
+}
+
+impl Fallback {
+    fn disabled(&self) -> bool {
+        matches!(self, Self::Block)
+    }
+    pub fn label(&self) -> String {
+        match self {
+            Self::Block => tr!("блокировать", "block").into(),
+            Self::System => tr!("системные маршруты", "system routes").into(),
+            Self::Backup(dev) => tfmt!("резерв: {dev}", "backup: {dev}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", tag = "mode", content = "interface")]
+pub enum Exit {
+    Primary(String),
+    Backup(String),
+    System,
+    Blocked,
+}
+
+impl Exit {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Primary(dev) => tfmt!("основной: {dev}", "primary: {dev}"),
+            Self::Backup(dev) => tfmt!("резерв: {dev}", "backup: {dev}"),
+            Self::System => tr!("системные маршруты", "system routes").into(),
+            Self::Blocked => tr!("заблокировано", "blocked").into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +193,10 @@ pub fn network_name(dev: &str) -> String {
         ("en", "LAN"),
         ("eth", "LAN"),
         ("tun", "VPN"),
+        ("tap", "TAP"),
+        ("ppp", "PPP"),
+        ("xfrm", "IPsec / XFRM"),
+        ("vti", "IPsec / VTI"),
         ("tailscale", "Tailscale"),
     ];
     names
@@ -250,6 +300,8 @@ pub struct StateFile {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Status {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub exits: BTreeMap<String, Exit>,
     #[serde(flatten)]
     pub state: StateFile,
     pub interfaces: Vec<Interface>,
@@ -264,20 +316,34 @@ pub struct Status {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Route {
+        path: String,
+        address: std::net::IpAddr,
+    },
     Status,
     Preview,
-    Save { revision: u64, config: Config },
-    Apply { revision: u64 },
+    Save {
+        revision: u64,
+        config: Config,
+    },
+    Apply {
+        revision: u64,
+    },
     Disable,
     Refresh,
-    Ready { path: String },
-    Gateways { interface: String },
+    Ready {
+        path: String,
+    },
+    Gateways {
+        interface: String,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)]
 pub enum Response {
+    Route(serde_json::Value),
     Status(Status),
     Preview { text: String, warnings: Vec<String> },
     Ready,
@@ -362,6 +428,27 @@ fn normalize_direct(owner: &str, direct: &mut Vec<Direct>) -> Result<()> {
 }
 
 impl Config {
+    pub fn label(&self, dev: &str) -> String {
+        self.connections
+            .get(dev)
+            .map_or_else(|| network_name(dev), |label| format!("{label} · {dev}"))
+    }
+    pub fn by_label(&self, name: &str) -> Result<String> {
+        if let Some(alias) = name.strip_prefix('@') {
+            self.connections
+                .iter()
+                .find(|(_, label)| label.as_str() == alias)
+                .map(|(dev, _)| dev.clone())
+                .with_context(|| {
+                    tfmt!(
+                        "Подключение не найдено: {alias}",
+                        "Connection not found: {alias}"
+                    )
+                })
+        } else {
+            Ok(name.to_owned())
+        }
+    }
     /// Replaces a group with the same name or adds a new one.
     pub fn put_group(&mut self, group: Group) {
         match self.groups.iter_mut().find(|g| g.name == group.name) {
@@ -386,7 +473,21 @@ impl Config {
     }
     /// True when both describe the same traffic; groups without applications do not matter.
     pub fn same_traffic(&self, other: &Self) -> bool {
-        self.rules == other.rules && self.gateways == other.gateways
+        self.rules == other.rules
+            && self.gateways == other.gateways
+            && self
+                .rules
+                .iter()
+                .filter_map(|r| r.group.as_ref())
+                .all(|name| {
+                    let find = |c: &Self| {
+                        c.groups
+                            .iter()
+                            .find(|g| &g.name == name)
+                            .map(|g| g.fallback.clone())
+                    };
+                    find(self) == find(other)
+                })
     }
     fn sync_groups(&mut self) -> Result<()> {
         ensure!(
@@ -419,6 +520,15 @@ impl Config {
                 )
             );
             normalize_direct(&g.name, &mut g.direct)?;
+            if let Fallback::Backup(dev) = &g.fallback {
+                ensure!(
+                    ifname(dev) && dev != &g.interface,
+                    tr!(
+                        "Резерв должен быть другим сетевым интерфейсом",
+                        "Backup must be a different network interface"
+                    )
+                );
+            }
             g.local_dns.clear();
             g.direct
                 .retain(|d| d.interface != g.interface || d.network.is_some());
@@ -451,6 +561,21 @@ impl Config {
     }
     pub fn normalized(mut self) -> Result<Self> {
         self.sync_groups()?;
+        let mut labels = BTreeSet::new();
+        ensure!(
+            self.connections.len() <= MAX_RULES,
+            tr!("Слишком много подключений", "Too many connections")
+        );
+        for (dev, label) in &mut self.connections {
+            *label = label.trim().to_owned();
+            ensure!(
+                ifname(dev) && printable(label, 40) && labels.insert(label.to_lowercase()),
+                tr!(
+                    "Нужны допустимый интерфейс и уникальное имя длиной 1–40 символов",
+                    "Use a valid interface and a unique name of 1–40 characters"
+                )
+            );
+        }
         ensure!(
             self.rules.len() <= MAX_RULES,
             tfmt!(
@@ -461,6 +586,11 @@ impl Config {
         let mut names = BTreeSet::new();
         let mut domains = BTreeSet::new();
         let mut interfaces = BTreeSet::new();
+        for g in &self.groups {
+            if let Fallback::Backup(dev) = &g.fallback {
+                interfaces.insert(dev.clone());
+            }
+        }
         for r in &mut self.rules {
             ensure!(
                 r.direct.is_empty() || r.kind == Kind::App,
@@ -580,6 +710,27 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failover_is_opt_in_and_validated() {
+        let raw = serde_json::json!({"groups":[{"name":"Work","interface":"vpn0"}],"rules":[{"kind":"app","interface":"vpn0","group":"Work","name":"App","value":"/app.slice"}]});
+        let old = serde_json::from_value::<Config>(raw)
+            .unwrap()
+            .normalized()
+            .unwrap();
+        assert!(!serde_json::to_string(&old).unwrap().contains("fallback"));
+        let mut cfg = old.clone();
+        cfg.groups[0].fallback = Fallback::System;
+        assert!(!cfg.same_traffic(&old));
+        cfg.groups[0].fallback = Fallback::Backup("vpn0".into());
+        assert!(cfg.clone().normalized().is_err());
+        cfg.groups[0].fallback = Fallback::Backup("wg1".into());
+        cfg.connections.insert("wg1".into(), "Office".into());
+        assert_eq!(cfg.by_label("@Office").unwrap(), "wg1");
+        assert!(cfg.by_label("@Missing").is_err());
+        assert!(cfg.clone().normalized().is_ok());
+        cfg.connections.insert("tun0".into(), "office".into());
+        assert!(cfg.normalized().is_err());
+    }
     use super::*;
     #[test]
     fn validates_untrusted_values() {
@@ -606,6 +757,7 @@ mod tests {
     #[test]
     fn canonicalizes() {
         let cfg = Config {
+            connections: BTreeMap::new(),
             rules: vec![Rule {
                 name: "a".into(),
                 enabled: true,
@@ -643,6 +795,7 @@ mod tests {
         assert!(make("другая", "app", "/a.slice").is_err());
         assert!(make("VPN + LAN", "network", "192.0.2.0/24").is_err());
         good.put_group(Group {
+            fallback: Fallback::Block,
             name: "VPN + LAN".into(),
             interface: "zt0".into(),
             local_dns: vec![],
