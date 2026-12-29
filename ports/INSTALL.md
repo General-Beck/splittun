@@ -1,4 +1,4 @@
-# SplitTun 0.11.0 installation
+# SplitTun 0.12.0-1 installation
 
 [Русский](INSTALL.ru.md) · [Project](https://github.com/General-Beck/splittun)
 
@@ -12,7 +12,7 @@ Use Ubuntu 26.04 on amd64 or arm64, or Ubuntu 24.04 on riscv64. Check `dpkg --pr
 
 ```bash
 package=splittun-cli   # or splittun
-deb="./${package}_0.11.0-1_$(dpkg --print-architecture).deb"
+deb="./${package}_0.12.0-1_$(dpkg --print-architecture).deb"
 grep -F "  ${deb#./}" SHA256SUMS | sha256sum -c -
 dpkg-deb -I "$deb"
 apt -s install "$deb"
@@ -93,9 +93,24 @@ splittun route firefox.desktop 192.0.2.8
 
 Replace the example IP with the actual remote destination. The lookup uses ordered rules, the app cgroup and the active routing mark. It reports the policy decision, kernel interface, gateway and table when available. It is not a packet capture or a reachability test. The query does not change routes.
 
+### Why did a group switch?
+
+Use **History** on a Web group or press **h** on the main TUI screen. The active exit and its reason are separate from the draft. Press **t** on an app rule and enter an IP to look up the active route. Waiting for the app or its cgroup is not a policy block. A lookup error is not a failed connection, and a route found does not prove the server responds. Diagnostics neither launch apps nor send test traffic.
+
+```bash
+splittun connections
+splittun events
+splittun events --limit 20 --json
+splittun events --group Work --before 42
+```
+
+The daemon keeps 100 committed exit changes across all groups in memory. The first observation, previews and failed installs produce no events. Read newest first by sequence, not by UTC timestamp. Each page has at most 20 items; pass its lowest sequence to `--before` for older entries. Restarting the daemon clears history and restarts numbering. Older daemons still show the exits they support; update and restart the daemon for history.
+
+`primary_ready` describes an available primary route, not a health check. A change to backup or system routes can follow `link_down`, `route_missing` or `gateway_offlink`. If neither configured exit qualifies, `backup_unavailable` indicates blocking. Returning to the same configured primary after fallback is `primary_restored`.
+
 ## Update or switch editions
 
-Back up existing state and retain the previous DEB. To update within an edition, install the new package and restart the active daemon before starting 0.11 clients. The package itself does not automatically restart the running service.
+Back up existing state and retain the previous DEB. To update within an edition, install the new package and restart the active daemon before starting 0.12 clients. The package itself does not automatically restart the running service.
 
 ```bash
 sudo test ! -f /var/lib/splittun/state.json || sudo install -m 600 /var/lib/splittun/state.json "/root/splittun-backup-$(date +%Y%m%d-%H%M%S).json"
@@ -108,6 +123,8 @@ splittun status
 To switch editions, first disable any desktop autostart, close the tray and follow the removal procedure. Disable the policy only when it is safe to return to system routing. Install the other edition and run setup again. Review the preserved draft manually before reapplying. The manual migration helper is for an identical full desktop build, not an edition switch.
 
 ## Removal and rollback
+
+For a same-edition rollback, use a maintenance window and a separate console. Record the current socket and service state, then stop both units before installing the previous verified DEB and restoring its matching state backup. Keep the state file private (root, mode 0600). Restore the previous unit state and compare revision, active rules, draft and new connections; do not apply the draft. Stopping the service alone does not remove active rules or prevent socket activation.
 
 Run `splittun autostart off` on Desktop, then close the tray. Run `sudo /usr/bin/splittun disable` if activated. Verify that `active` is null and `cleanup_pending` is false. If cleanup is pending, check `sudo journalctl -u splittun.service -b`, resolve the issue and run `splittun refresh`. Check routes and nftables before `sudo apt remove splittun-cli` (or `splittun`). Configuration and the operator group remain on disk. For rollback, keep the service stopped while restoring a compatible backup and the previous package. Never use a live state file for demo tests.
 

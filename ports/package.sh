@@ -80,3 +80,4 @@ fi
 install -m644 "$work/$base" "$out/$base"
 tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner -czf "$out/$package-$version-ubuntu-$ubuntu-$arch.tar.gz" -C "$root/usr/bin" splittun -C "$doc" INSTALL.md INSTALL.ru.md LICENSE NOTICE.md copyright
 (cd "$out"; sha256sum "$base" >"$base.sha256"; sha256sum -c "$base.sha256")
+source ports/provenance.sh

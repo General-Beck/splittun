@@ -127,9 +127,24 @@ splittun route firefox.desktop 192.0.2.8
 
 Replace the example IP with the actual remote destination. The lookup uses ordered rules, the app cgroup and the active routing mark. It reports the policy decision, kernel interface, gateway and table when available. It is not a packet capture or a reachability test. The query does not change routes.
 
+### Why did a group switch?
+
+Use **History** on a Web group or press **h** on the main TUI screen. The active exit and its reason are separate from the draft. Press **t** on an app rule and enter an IP to look up the active route. Waiting for the app or its cgroup is not a policy block. A lookup error is not a failed connection, and a route found does not prove the server responds. Diagnostics neither launch apps nor send test traffic.
+
+```bash
+splittun connections
+splittun events
+splittun events --limit 20 --json
+splittun events --group Work --before 42
+```
+
+The daemon keeps 100 committed exit changes across all groups in memory. The first observation, previews and failed installs produce no events. Read newest first by sequence, not by UTC timestamp. Each page has at most 20 items; pass its lowest sequence to `--before` for older entries. Restarting the daemon clears history and restarts numbering. Older daemons still show the exits they support; update and restart the daemon for history.
+
+`primary_ready` describes an available primary route, not a health check. A change to backup or system routes can follow `link_down`, `route_missing` or `gateway_offlink`. If neither configured exit qualifies, `backup_unavailable` indicates blocking. Returning to the same configured primary after fallback is `primary_restored`.
+
 ## Choose an edition
 
-This page describes **0.11.0 on main**. The 0.9.0 CLI release does not include TUI or Web. For 0.11.0 use matching [CI artifacts](https://github.com/General-Beck/splittun/actions/workflows/ci.yml) or [build from source](PORTS.md) if the version is not yet in Releases.
+This page describes **the 0.12.0 candidate**. The 0.9.0 CLI release does not include TUI or Web. For 0.12.0 use matching [CI artifacts](https://github.com/General-Beck/splittun/actions/workflows/ci.yml) or [build from source](PORTS.md) if the version is not yet in Releases.
 
 | Install one package | Interfaces | Use case |
 |---|---|---|
@@ -146,7 +161,7 @@ Use a matching DEB and SHA256SUMS from the same build. For [Releases](https://gi
 
 ```bash
 package=splittun-cli
-deb="./${package}_0.11.0-1_$(dpkg --print-architecture).deb"
+deb="./${package}_0.12.0-1_$(dpkg --print-architecture).deb"
 grep -F "  ${deb#./}" SHA256SUMS | sha256sum -c -
 apt -s install "$deb"
 sudo apt install "$deb"
@@ -162,7 +177,7 @@ splittun status
 splittun networks
 ```
 
-For an existing installation, [back up the state and follow the upgrade instructions](ports/INSTALL.md). Restart the daemon before using the 0.11 client. Do not apply a pending draft just to upgrade.
+For an existing installation, [back up the state and follow the upgrade instructions](ports/INSTALL.md). Restart the daemon before using the 0.12 client. Do not apply a pending draft just to upgrade.
 
 ## Launch requirements
 

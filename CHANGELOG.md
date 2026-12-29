@@ -2,6 +2,13 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## 0.12.0
+
+- Show active group exits, reasons and the last change separately from the draft. Use `splittun events --limit 20 --json`, Web group history or **h** in the TUI.
+- Keep the latest 100 committed changes in daemon memory only. A restart resets history; the first observation is not a transition. No changes to routing precedence, fallback defaults or state format.
+- Distinguish pending cgroups, policy blocks, lookup errors and routes found without contacting the destination. Use **t** on an app rule in the TUI.
+- Extend isolated tests for repeated IPv4/IPv6 failover, silent peers and upgrade/rollback with distinct active and draft configurations. Log build provenance and artifact digests.
+
 ## 0.11.0
 
 - Connection labels, optional group backup and explicit on-loss behavior. Existing groups retain blocking by default.

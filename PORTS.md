@@ -18,7 +18,7 @@ On a clean host, the cross scripts fetch Ubuntu base release indexes from https:
 a=riscv64
 bash ports/prepare.sh "$a"
 bash ports/build.sh "$a" dist cli
-pkg="dist/splittun-cli_0.11.0-1_${a}.deb"
+pkg="dist/splittun-cli_0.12.0-1_${a}.deb"
 bash ports/prepare.sh "$a" "$pkg"
 bash ports/demo.sh "$pkg"
 bash ports/prepare.sh "$a" vm
@@ -27,13 +27,18 @@ bash ports/vm.sh "$a" "$pkg"
 
 Set VM=1 to run both editions in disposable guests with ports/all.sh. They also require qemu-system-aarch64, qemu-system-riscv64, OpenSBI, kmod, cpio, gzip and zstd. Set OPENSBI to the path of generic/fw_dynamic.bin if needed. Never run guest.sh, drift.sh, tests/deb-guest.sh or tests/kernel-vm.sh on a host. Tests run in TCG without an external network adapter, host disk or shared directory. The guest uses a minimal initramfs, not a desktop session. The dpkg guest test bypasses dependency resolution only there. APT simulation with an isolated list and status database separately checks required packages.
 
-For the native VM tests, pass a matching Ubuntu kernel image package and use installed matching modules. Supply an earlier desktop DEB as the optional final argument for an in-guest upgrade test.
+For native VM tests, pass a matching Ubuntu kernel image package and use installed matching modules. Supply the verified 0.11.0 DEB for the same edition and architecture as the final argument to each guest runner for upgrade and rollback. Repeat for both editions. Use the binary extracted from the actual candidate, not a local rebuild.
 
 ```bash
-bash tests/qemu-ubuntu.sh target/package-desktop/release/splittun /path/to/linux-image.deb
-bash tests/deb-vm.sh dist/splittun_0.11.0-1_amd64.deb /path/to/vmlinuz
+old=/path/to/splittun_0.11.0-1_amd64.deb
+deb=dist/splittun_0.12.0-1_amd64.deb
+dpkg-deb -x "$deb" target/verify-desktop
+bash tests/qemu-ubuntu.sh target/verify-desktop/usr/bin/splittun /path/to/linux-image.deb "$old"
+bash tests/deb-vm.sh "$deb" /path/to/vmlinuz "$old"
 ```
 
 The CLI edition uses `--no-default-features`. Axum, Tokio, rustls and crossterm are included; ksni and zbus are excluded. The full and CLI packages are built into separate Cargo output directories.
+
+Keep separate build logs per edition and architecture. After verifying the extracted ELF, `ports/provenance.sh` prints the commit, target, tool versions, features, path-remapping policy, compiler flag digest and SHA-256 of the lockfile, ELF, DEB and archive. Compare two clean builds in the same environment before claiming reproducibility. Guest cycles 1 and 10 wait for automatic detection, cycles 2–9 explicitly refresh after route changes. A guest without an earlier package does not test rollback.
 
 Prefer DEB installation. For a fresh manual installation from source only, build with `cargo build --locked --release --no-default-features` and run `sudo env SPLITTUN_VARIANT=cli bash install.sh target/release/splittun`. Do not mix a manual installation with DEB packages.
