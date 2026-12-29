@@ -33,19 +33,43 @@ chmod 0755 "$root/init"
 keep() { cp -L --parents "$1" "$root"; }
 binaries=(/bin/busybox /bin/bash /bin/kmod /usr/bin/ip /usr/sbin/nft /usr/bin/systemd-socket-activate /usr/bin/timeout /usr/bin/curl /usr/bin/setpriv "$tool")
 extra=()
+if [[ -n ${SSTP_STABLE_TGZ:-} && -z ${SSTP_ROOT:-} ]]; then
+    echo 'SSTP_STABLE_TGZ requires SSTP_ROOT (extracted sstp-client and libsstp-api-0)' >&2
+    exit 2
+fi
 if [[ -n ${SSTP_ROOT:-} ]]; then
     extra+=(tun ppp_generic ppp_async ppp_mppe)
     binaries+=(/usr/sbin/pppd /usr/bin/openssl)
     mkdir -p "$root/usr/lib/x86_64-linux-gnu" "$root/usr/share" "$root/usr/sbin"
     cp -a --parents /usr/lib/x86_64-linux-gnu/gconv /usr/lib/locale/C.utf8 "$root"
-    cp -a "$SSTP_ROOT/usr/libexec" "$root/usr/"
+    sstp_tools=("$SSTP_ROOT/usr/sbin/sstpc")
+    if [[ -n ${SSTP_STABLE_TGZ:-} ]]; then
+        # Official 4.44-9807 RTM Linux x64 archive. Link its objects without
+        # running the vendor's interactive installer or any VPN tool on the host.
+        cp -- "$SSTP_STABLE_TGZ" "$build/stable.tgz"
+        (
+            cd "$build"
+            echo 'e423e7f94a9f1f97a77b6dd425ba54505f69978964ff97843c90cc619fb70599  stable.tgz' | sha256sum -c -
+            tar -xzf stable.tgz --no-same-owner vpnserver/code vpnserver/lib vpnserver/hamcore.se2
+            cd vpnserver
+            for tool in vpnserver vpncmd; do
+                gcc "code/$tool.a" -fPIE -O2 -fsigned-char -pthread -m64 -lm -lrt -lpthread \
+                    lib/lib{ssl,crypto,iconv,charset,edit,ncurses,z,intelaes}.a -ldl -o "$root/usr/local/bin/$tool"
+            done
+            install -m644 hamcore.se2 "$root/usr/local/bin/"
+            touch "$root/vm-splittun/softether-stable"
+        )
+    else
+        cp -a "$SSTP_ROOT/usr/libexec" "$root/usr/"
+        cp -a "$SSTP_ROOT/usr/share/softether-common" "$root/usr/share/"
+        cp "$SSTP_ROOT"/usr/bin/vpn{cmd,server} "$root/usr/local/bin/"
+        sstp_tools+=("$SSTP_ROOT"/usr/libexec/softether/{vpnserver/vpnserver,vpncmd/vpncmd})
+    fi
     install -Dm644 /usr/lib/x86_64-linux-gnu/ossl-modules/legacy.so "$root/usr/libexec/sstp-ossl/legacy.so"
-    cp -a "$SSTP_ROOT/usr/share/softether-common" "$root/usr/share/"
     cp -a "$SSTP_ROOT/usr/lib/pppd" "$root/usr/lib/"
     cp "$SSTP_ROOT"/usr/lib/x86_64-linux-gnu/libsstp* "$root/usr/lib/x86_64-linux-gnu/"
-    cp "$SSTP_ROOT"/usr/bin/vpn{cmd,server} "$root/usr/local/bin/"
     cp "$SSTP_ROOT/usr/sbin/sstpc" "$root/usr/sbin/"
-    for toolfile in "$SSTP_ROOT"/usr/libexec/softether/{vpnserver/vpnserver,vpncmd/vpncmd} "$SSTP_ROOT/usr/sbin/sstpc"; do
+    for toolfile in "${sstp_tools[@]}"; do
         while IFS= read -r lib; do keep "$lib"; done < <(ldd "$toolfile" | awk '$3 ~ /^\// {print $3}')
     done
     cp tests/sstp-lab.sh "$root/vm-splittun/lab"

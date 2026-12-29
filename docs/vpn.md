@@ -4,7 +4,7 @@
 
 **SplitTun selects a route, not a VPN protocol.** The VPN client establishes the tunnel, authenticates the peer and manages reconnections. SplitTun reads the resulting Linux interfaces and routes. A device name by itself does not prove that traffic can reach its destination.
 
-## 0.11.0 validation scope
+## Validation scope: 0.11.0 and the 0.12.0 candidate
 
 The [main guest suite](../tests/kernel-vm.sh) verifies group failover, automatic return, direct subnets, gateway changes, recovery after link loss and marked route lookup. It uses AmneziaWG on the native test host and WireGuard in ARM64 and RISC-V guests. The [additional tunnel lab](../tests/tunnel-lab.sh) runs inside a disposable amd64 guest with independent local peers. It does not contact a public VPN service.
 
@@ -14,7 +14,7 @@ The [main guest suite](../tests/kernel-vm.sh) verifies group failover, automatic
 | OpenConnect | Real client and ocserv, test certificates, routed corporate subnet and a separate control app. |
 | Xray | Real Linux TUN inbound and a local [Freedom outbound](https://xtls.github.io/en/config/outbounds/freedom.html). No external proxy provider was tested. |
 | IPsec | Linux ESP data plane, XFRM interfaces and temporary SAs. No IKE negotiation or strongSwan client test. |
-| SSTP | Linux PPP device and route installation verified. The [optional SoftEther lab](../tests/sstp-lab.sh) did not complete the SSTP handshake. End-to-end SSTP remains unverified. |
+| SSTP | [SoftEther lab](../tests/sstp-lab.sh): Stable 4.44 Build 9807 with sstpc and PPP/IPv4 in an isolated amd64 guest. Desktop 0.11.0 and both 0.12.0 editions passed. The HTTP handshake did not complete with 5.01 Build 9674. |
 
 On XFRM devices the outbound guard checks the selected mark, outbound ESP tunnel policy, interface ID, nonzero request ID and peer. During the postrouting check it clears only SplitTun's mark bits for the matching pending transform. A missing or unrecognized policy does not grant a blanket exception. Keep ordinary transport routes to the VPN peer. The daemon does not create SAs or change the VPN client's policy.
 
@@ -56,7 +56,20 @@ Run from the repository on Ubuntu amd64. Use QEMU, an Ubuntu kernel DEB with mat
 bin=target/package-desktop/release/splittun
 TUNNEL_LAB=1 bash tests/qemu-ubuntu.sh "$bin" "$KERNEL_DEB"
 TUNNEL_LAB=1 XRAY_BIN=/path/to/xray OC_ROOT=/path/to/oc-root bash tests/qemu-ubuntu.sh "$bin" "$KERNEL_DEB"
-SSTP_ROOT=/path/to/sstp-root bash tests/qemu-ubuntu.sh "$bin" "$KERNEL_DEB"
 ```
 
-For OpenConnect extract `openconnect`, `ocserv`, `libopenconnect5` and missing libraries. The experimental SSTP lab uses `sstp-client`, `libsstp-api-0`, `softether-common`, `softether-vpncmd`, `softether-vpnserver` and a compatible host pppd. None are required to install SplitTun itself.
+For OpenConnect extract `openconnect`, `ocserv`, `libopenconnect5` and missing libraries. These dependencies are not required for a normal SplitTun installation.
+
+### SSTP: verified amd64 setup
+
+Extract `sstp-client` and `libsstp-api-0` (tested with 1.0.20-1build2) under `SSTP_ROOT`. The plugin directory must match the host's pppd version (tested with 2.5.2). Obtain the official [SoftEther Stable 4.44 Build 9807 archive](https://github.com/SoftEtherVPN/SoftEtherVPN_Stable/releases/tag/v4.44-9807-rtm) for Linux x64. Pass the path explicitly. Do not run the installer or server on the host.
+
+```bash
+archive=softether-vpnserver-v4.44-9807-rtm-2025.04.16-linux-x64-64bit.tar.gz
+SSTP_ROOT=/path/to/sstp-root SSTP_STABLE_TGZ="/path/to/$archive" \
+  bash tests/qemu-ubuntu.sh "$bin" "$KERNEL_DEB"
+```
+
+The launcher checks the archive against a pinned SHA-256, links the supplied objects with GCC and copies the server into the disposable initramfs. The guest has no external NIC. It creates a certificate for lab.test and verifies the trust chain and hostname. Then pppd starts sstpc on a PTY with `--nolaunchpppd`. The test requires two CONNECT ACKs, an IPv4 address on ppp0, actual HTTP responses over the VPN, automatic fallback to the explicitly selected backup and automatic return. The control app stays on LAN and the system default route does not change. On 0.12.0 the test also checks two exit events. Success ends with `SPLITTUN_VM_OK`.
+
+For comparison only, omit `SSTP_STABLE_TGZ` and also extract `softether-common`, `softether-vpncmd` and `softether-vpnserver` under `SSTP_ROOT`. With 5.01 Build 9674, TLS verification passed but the SSTP HTTP handshake did not complete. This is a negative result, not a passing test. Do not disable certificate verification. This test does not cover other server versions, IPv6 over SSTP or external providers.
