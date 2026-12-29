@@ -268,14 +268,15 @@ for round in {1..10}; do
     echo "PASS: failover and failback cycle $round, dual stack, counters, LAN, rules and main routes"
 done
 # Drop the SYN in the peer without removing any route.
-ip netns exec vpn nft 'add rule inet observe http ip daddr 198.51.100.13 tcp dport 8088 drop'
+ip netns exec vpn nft 'add chain inet observe silent { type filter hook input priority 1; policy accept; }'
+ip netns exec vpn nft 'add rule inet observe silent ip daddr 198.51.100.13 tcp dport 8088 drop'
 before=$(received vpn)
 if in_app "$v4" >/dev/null 2>&1; then exit 1; fi
 (( $(received vpn) > before ))
 splittun refresh >/dev/null
 trace_app "$v4" | grep -F '"kernel_interface": "vpn0"' >/dev/null
 await_exit "primary: vpn0"
-ip netns exec vpn nft flush chain inet observe http
+ip netns exec vpn nft flush chain inet observe silent
 [[ $(in_app "$v4") == vpn ]]
 echo 'PASS: silent server, route retained, no automatic failover'
 ip route del default via 10.52.0.2 dev vpn0 table 1001
