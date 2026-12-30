@@ -44,7 +44,7 @@ pub fn read_plan(file: &Path) -> Result<Plan> {
     Ok(p)
 }
 
-fn local_exe(s: &str) -> bool {
+pub(crate) fn local_exe(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() > 7
         && b.len() <= 1024

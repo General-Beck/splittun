@@ -21,6 +21,10 @@ try {
     $exe = Join-Path $PSScriptRoot 'splittun-win.exe'
     & $exe --version
     if ($LASTEXITCODE -ne 0) { throw 'Version check failed' }
+    $items = & $exe --lang en --help
+    if ($LASTEXITCODE -ne 0 -or -not ($items -match '^\s+web\s+')) {
+        throw 'Web editor command missing'
+    }
     & $exe --lang en check example.json
     if ($LASTEXITCODE -ne 0) { throw 'Example check failed' }
     $json = & $exe list --json

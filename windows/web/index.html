@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="ru" data-mode="local">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>SplitTun · Windows 11</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./editor.css">
+<script defer src="./editor.js"></script>
+</head>
+<body>
+<svg class="defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+ <symbol id="adapter" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="15" rx="3"/><path d="M8 21h8m-4-3v3M7 13V8h10v5m-7-5v3m4-3v3"/></symbol>
+ <symbol id="wifi" viewBox="0 0 24 24"><path d="M2 8a15 15 0 0 1 20 0M5 12a11 11 0 0 1 14 0M8 16a6 6 0 0 1 8 0M12 20h.01"/></symbol>
+ <symbol id="vpn" viewBox="0 0 24 24"><path d="M12 2 3.5 5.5V11c0 5.5 5 9.3 8.5 11 3.5-1.7 8.5-5.5 8.5-11V5.5z"/><path d="m8.5 11.5 2.5 2.6 4.6-5"/></symbol>
+ <symbol id="nodes" viewBox="0 0 24 24"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="18" r="3"/><circle cx="19" cy="18" r="3"/><path d="m10 7-4 8m8-8 4 8M8 18h8"/></symbol>
+ <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></symbol>
+ <symbol id="open" viewBox="0 0 24 24"><path d="M3 19V6a2 2 0 0 1 2-2h5l3 3h6q2 0 2 2M3 20l2.5-9h17l-2.7 9H3Z"/></symbol>
+ <symbol id="searchIcon" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+ <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+ <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+ <symbol id="next" viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></symbol>
+ <symbol id="save" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+ <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></symbol>
+ <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+</svg>
+<header><div class="wrap nav">
+ <div class="brand"><svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="currentColor"/><path d="M8 26v-5c0-5 5-6 9-6h10m-5-5 5 5-5 5M8 9v1c0 8 7 16 16 16h3" fill="none" stroke="white" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/></svg>SplitTun</div>
+ <span class="platform">Windows 11 x64</span><div class="grow"></div>
+ <span id="connection" class="badge"></span>
+ <div class="switch"><button id="ru" lang="ru">RU</button><button id="en" lang="en">EN</button></div>
+</div></header>
+<main class="wrap">
+ <div class="intro line">
+  <div><h1 data-t="title"></h1><p id="subtitle"></p></div>
+  <div class="tools">
+   <button id="reload" class="secondary"><svg><use href="#refresh"/></svg><span data-t="refresh"></span></button>
+   <button id="import" class="secondary"><svg><use href="#open"/></svg><span data-t="import"></span></button>
+   <input type="file" id="file" accept=".json,application/json" hidden>
+  </div>
+ </div>
+ <div id="error" role="alert" hidden></div>
+ <div class="columns">
+  <div class="left">
+   <section class="card">
+    <div class="line"><h2 data-t="adapter"></h2><span class="count" id="ad-count"></span></div>
+    <div id="adapters" role="radiogroup" aria-label="Adapter"></div>
+   </section>
+   <details class="card" id="network">
+    <summary><svg><use href="#nodes"/></svg><span data-t="net"></span><small id="net-count"></small><svg class="chev"><use href="#down"/></svg></summary>
+    <p data-t="netnote"></p>
+    <label><span data-t="cidr"></span><textarea rows="3" id="nets" placeholder="10.77.0.0/16"></textarea></label>
+    <label><span data-t="gateway"></span><input type="text" id="gateway" placeholder="0.0.0.0" autocomplete="off"></label>
+    <p data-t="onlink"></p>
+   </details>
+  </div>
+  <section class="card apps">
+   <div class="line"><h2 data-t="apps"></h2><button class="tint" id="add"><svg><use href="#plus"/></svg><span data-t="add"></span></button></div>
+   <div class="searchbox"><svg><use href="#searchIcon"/></svg><input type="search" id="search" autocomplete="off"></div>
+   <div class="tabs"><button id="all"></button><button id="selected"></button><button id="clear" class="link"></button></div>
+   <div id="apps" aria-label="EXE"></div>
+   <div class="limit" id="limit" aria-live="polite"></div>
+  </section>
+ </div>
+ <section class="foot card">
+  <div class="guard"><svg><use href="#lock"/></svg><div><strong id="status"></strong><p data-t="scope"></p></div></div>
+  <button class="primary" id="check"><span data-t="review"></span><svg><use href="#next"/></svg></button>
+ </section>
+ <footer><span id="version">SplitTun</span><span data-t="privacy"></span></footer>
+</main>
+<dialog id="entry" aria-labelledby="entryTitle">
+ <div class="line"><h2 id="entryTitle" data-t="add"></h2><button class="icon cancel"><svg><use href="#close"/></svg></button></div>
+ <p id="picknote"></p>
+ <form id="exeform">
+  <label><span data-t="full"></span><input type="text" id="path" placeholder="C:\Program Files\Example\Example.exe" autocomplete="off" required></label>
+  <div class="message" role="alert" id="invalid"></div>
+  <div class="actions"><button class="secondary" id="browse" type="button"><svg><use href="#open"/></svg><span data-t="browse"></span></button><button class="primary" data-t="include"></button></div>
+ </form>
+</dialog>
+<dialog id="review" aria-labelledby="reviewTitle">
+ <div class="line"><h2 id="reviewTitle" data-t="result"></h2><button class="icon cancel"><svg><use href="#close"/></svg></button></div>
+ <p id="reviewNote"></p><div id="summary"></div>
+ <p data-t="next"></p>
+ <div class="actions"><button class="secondary cancel" data-t="back"></button><button id="download" class="primary"><svg><use href="#save"/></svg><span data-t="download"></span></button></div>
+</dialog>
+</body></html>

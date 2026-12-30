@@ -135,7 +135,8 @@ fn routes() -> Result<Vec<Route>> {
     }
 }
 
-fn check_exe(s: &str) -> Result<()> {
+pub(crate) fn check_exe(s: &str) -> Result<()> {
+    ensure!(local_exe(s), "Invalid EXE path");
     ensure!(
         unsafe { GetDriveTypeW(wide(&s[..3]).as_ptr()) } == DRIVE_FIXED,
         "EXE: local fixed drive only"

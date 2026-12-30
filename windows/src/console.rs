@@ -238,6 +238,7 @@ fn choice(s: &str) -> Result<()> {
             process(&read_plan(f.trim_matches('"').as_ref())?, s == "4")
         }
         "5" => crate::run(&["demo".to_owned()]),
+        "6" => crate::web::serve(),
         _ => Ok(()),
     }
 }
@@ -249,8 +250,8 @@ pub fn menu() -> Result<()> {
             println!(
                 "{}",
                 tr!(
-                    "  1   Сетевые адаптеры\n  2   Создать профиль\n  3   Проверить и просмотреть профиль\n  4   Начать временный сеанс (администратор)\n  5   Пример без сети\n  L   English\n  0   Выход",
-                    "  1   Network adapters\n  2   Create profile\n  3   Check and preview profile\n  4   Start temporary session (administrator)\n  5   Offline example\n  L   Русский\n  0   Exit"
+                    "  1   Сетевые адаптеры\n  2   Создать профиль\n  3   Проверить и просмотреть профиль\n  4   Начать временный сеанс (администратор)\n  5   Пример без сети\n  6   Web-интерфейс (локальный)\n  L   English\n  0   Выход",
+                    "  1   Network adapters\n  2   Create profile\n  3   Check and preview profile\n  4   Start temporary session (administrator)\n  5   Offline example\n  6   Local Web interface\n  L   Русский\n  0   Exit"
                 )
             );
             input("\n  >")

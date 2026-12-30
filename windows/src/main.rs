@@ -3,10 +3,13 @@
 #[path = "../../src/i18n.rs"]
 mod i18n;
 #[cfg(windows)]
+mod catalog;
+#[cfg(windows)]
 mod console;
 #[cfg(windows)]
 mod native;
 mod policy;
+mod web;
 use anyhow::{Result, bail, ensure};
 use policy::*;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -64,6 +67,13 @@ fn help() {
     println!("SplitTun {VERSION} | Windows 11 x64 | {}", i18n::language());
     println!("splittun-win.exe [--lang ru|en] <command>");
     for (name, hint) in [
+        (
+            "web",
+            tr!(
+                "Открыть локальный Web-редактор профиля",
+                "Open local Web profile editor"
+            ),
+        ),
         (
             "tui",
             tr!(
@@ -143,6 +153,8 @@ fn run(args: &[String]) -> Result<()> {
         }
         #[cfg(windows)]
         [] => console::menu()?,
+        #[cfg(windows)]
+        [s] if s == "web" => web::serve()?,
         #[cfg(windows)]
         [s] if s == "tui" => console::menu()?,
         #[cfg(windows)]

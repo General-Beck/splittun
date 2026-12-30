@@ -1,6 +1,6 @@
 [package]
 name = "splittun-win"
-version = "0.13.0-win.preview.1"
+version = "0.13.0-win.preview.2"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -12,13 +12,21 @@ anyhow = "1"
 ipnet = { version = "2", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+axum = { version = "0.8", default-features = false, features = ["json","http1","tokio"] }
+tokio = { version = "1", features = ["rt","net","time","macros","sync"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 
 [target.'cfg(windows)'.dependencies]
+getrandom = "0.4"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation", "Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WindowsFilteringPlatform",
     "Win32_Security", "Win32_System_Rpc", "Win32_System_Console",
-    "Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"
+    "Win32_Storage_FileSystem", "Win32_System_WindowsProgramming", "Win32_System_Registry",
+    "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls_Dialogs",
+    "Win32_System_Threading"
 ] }
 
 [profile.release]

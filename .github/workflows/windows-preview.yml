@@ -27,6 +27,8 @@ jobs:
           $binary = './target/x86_64-pc-windows-msvc/release/splittun-win.exe'
           & $binary --version
           if ($LASTEXITCODE) { throw 'version' }
+          $commands = & $binary --lang en --help
+          if ($LASTEXITCODE -ne 0 -or -not ($commands -match '^\s+web\s+')) { throw 'Web command missing' }
           & $binary --lang en check example.json
           if ($LASTEXITCODE) { throw 'example' }
           $list = & $binary list --json
