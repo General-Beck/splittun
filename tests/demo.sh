@@ -56,6 +56,36 @@ printf '%s\n' 'PASS: Web UI, authenticated IPC, and rejection of missing key, fo
 
 desktop_api="$base/api/desktop"
 auth=(-H "Origin: $base" -H "Authorization: Bearer $key" -H 'Content-Type: application/json')
+curl -fsS "${auth[@]}" -d '{"op":"health"}' "$api" |
+    jq -e '.type=="health" and .data=={"mode":"off","groups":[]}' >/dev/null
+echo 'PASS: authenticated Web health report, monitoring off in demo'
+initial='{"failback_delay":0,"primary_stable":0}'
+chosen='{"failback_delay":30,"primary_stable":15}'
+edit=$(jq -nc --argjson old "$initial" --argjson new "$chosen" '{op:"set_failback",expected:$old,timers:$new}')
+[[ $(curl -sS -o /dev/null -w '%{http_code}' -H "Origin: $base" -d "$edit" "$api") == 403 ]]
+curl -fsS "${auth[@]}" -d '{"op":"failback_settings"}' "$api" |
+    jq -e --argjson timers "$initial" '.data=={timers:$timers,locked:false}' >/dev/null
+for bad in -1 0.5 null '"30"' 3601; do
+    invalid=$(jq -c --argjson bad "$bad" '.timers.primary_stable=$bad' <<<"$edit")
+    [[ $(curl -sS -o /dev/null -w '%{http_code}' "${auth[@]}" -d "$invalid" "$api") == 4* ]]
+done
+curl -fsS "${auth[@]}" -d "$edit" "$api" |
+    jq -e --argjson timers "$chosen" '.type=="failback_settings" and .data=={timers:$timers,locked:false}' >/dev/null
+[[ $(curl -sS -o /dev/null -w '%{http_code}' "${auth[@]}" -d "$edit" "$api") == 409 ]]
+jq -e --argjson timers "$chosen" '.failback_timers==$timers and .revision==1 and .active==null' "$tmp/state.json" >/dev/null
+curl -fsS "${auth[@]}" -d '{"op":"health"}' "$api" | jq -e '.data.mode=="off"' >/dev/null
+echo 'PASS: Web failback settings, key, integer bounds, stale edits, independent state'
+python3 "$(dirname "$0")/tui-failback.py" "$binary" "$tmp/api.sock"
+curl -fsS "${auth[@]}" -d '{"op":"failback_settings"}' "$api" |
+    jq -e '.data=={timers:{failback_delay:45,primary_stable:20},locked:false}' >/dev/null
+jq -e '.revision==1 and .active==null and .failback_timers=={failback_delay:45,primary_stable:20}' "$tmp/state.json" >/dev/null
+echo 'PASS: Web 30/15 -> TUI 45/20 -> Web readback and state, no draft changes'
+curl -fsS "${auth[@]}" -d '{"op":"health_events","limit":20,"group":"Full"}' "$api" |
+    jq -e '.type=="health_events" and .data==[]' >/dev/null
+setting='{"op":"set_group_monitor","group":"Full","interface":"vpn0","paused":false}'
+[[ $(curl -sS -o /dev/null -w '%{http_code}' -H "Origin: $base" -d "$setting" "$api") == 403 ]]
+[[ $(curl -sS -o /dev/null -w '%{http_code}' "${auth[@]}" -d "$setting" "$api") == 409 ]]
+echo 'PASS: Web health history, no unauthenticated changes or monitor enablement in demo'
 for lang in en-GB ru-RU en-US; do
     reply=$(curl -sS "${auth[@]}" -H "Accept-Language: $lang" -d '{}' "$api")
     if [[ $lang == ru-* ]]; then grep -Fq 'Некорректный запрос' <<<"$reply"; else grep -Fq 'Invalid request' <<<"$reply"; fi

@@ -37,7 +37,25 @@ if [[ -n ${SSTP_STABLE_TGZ:-} && -z ${SSTP_ROOT:-} ]]; then
     echo 'SSTP_STABLE_TGZ requires SSTP_ROOT (extracted sstp-client and libsstp-api-0)' >&2
     exit 2
 fi
-if [[ -n ${SSTP_ROOT:-} ]]; then
+if [[ ${FAILBACK_LAB:-0} == 1 ]]; then
+    if [[ ${DAEMON_HEALTH_LAB:-0} == 1 || ${HEALTH_LAB:-0} == 1 || -n ${SSTP_ROOT:-} || ${TUNNEL_LAB:-0} == 1 || -n ${3:-} ]]; then
+        echo 'Run FAILBACK_LAB separately from all other labs and upgrade tests.' >&2
+        exit 2
+    fi
+    cp tests/failback-lab.sh "$root/vm-splittun/lab"
+elif [[ ${DAEMON_HEALTH_LAB:-0} == 1 ]]; then
+    if [[ ${HEALTH_LAB:-0} == 1 || -n ${SSTP_ROOT:-} || ${TUNNEL_LAB:-0} == 1 || -n ${3:-} ]]; then
+        echo 'Run DAEMON_HEALTH_LAB separately from all other labs and upgrade tests.' >&2
+        exit 2
+    fi
+    cp tests/daemon-health-lab.sh "$root/vm-splittun/lab"
+elif [[ ${HEALTH_LAB:-0} == 1 ]]; then
+    if [[ -n ${SSTP_ROOT:-} || ${TUNNEL_LAB:-0} == 1 ]]; then
+        echo 'Run HEALTH_LAB separately from SSTP and TUNNEL_LAB.' >&2
+        exit 2
+    fi
+    cp tests/health-lab.sh "$root/vm-splittun/lab"
+elif [[ -n ${SSTP_ROOT:-} ]]; then
     extra+=(tun ppp_generic ppp_async ppp_mppe)
     binaries+=(/usr/sbin/pppd /usr/bin/openssl)
     mkdir -p "$root/usr/lib/x86_64-linux-gnu" "$root/usr/share" "$root/usr/sbin"

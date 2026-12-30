@@ -91,6 +91,7 @@ pub enum ExitReason {
     RouteMissing,
     GatewayOfflink,
     BackupUnavailable,
+    FailbackPending,
     PrimaryRestored,
     #[serde(other)]
     Unknown,
@@ -99,6 +100,10 @@ pub enum ExitReason {
 impl ExitReason {
     pub fn label(self) -> &'static str {
         match self {
+            Self::FailbackPending => tr!(
+                "ожидание устойчивого основного маршрута",
+                "waiting for stable primary route"
+            ),
             Self::PrimaryReady => tr!(
                 "есть маршрут через основной интерфейс",
                 "primary route available"
@@ -386,6 +391,8 @@ pub struct StateFile {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Status {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub failback: BTreeMap<String, crate::engine::failback::Wait>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub exit_reasons: BTreeMap<String, ExitReason>,
     /// Indices in active.rules, never draft rules. No cgroup paths are duplicated.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -403,9 +410,46 @@ pub struct Status {
     pub networks: Vec<Direct>,
 }
 
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Timers {
+    pub failback_delay: u64,
+    pub primary_stable: u64,
+}
+
+impl Timers {
+    pub fn valid(self) -> bool {
+        self.failback_delay <= 3600 && self.primary_stable <= 3600
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct FailbackSettings {
+    pub timers: Timers,
+    pub locked: bool,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    FailbackSettings,
+    SetFailback {
+        expected: Timers,
+        timers: Timers,
+    },
+    Health,
+    HealthEvents {
+        limit: usize,
+        #[serde(default)]
+        group: Option<String>,
+        #[serde(default)]
+        before: Option<u64>,
+    },
+    SetGroupMonitor {
+        group: String,
+        interface: String,
+        paused: bool,
+    },
     Events {
         limit: usize,
         #[serde(default)]
@@ -440,6 +484,9 @@ pub enum Request {
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)]
 pub enum Response {
+    FailbackSettings(FailbackSettings),
+    Health(crate::monitor::Report),
+    HealthEvents(Vec<crate::monitor::Event>),
     Events(Vec<ExitEvent>),
     Route(serde_json::Value),
     Status(Status),
@@ -489,7 +536,7 @@ pub fn domain(s: &str) -> bool {
             .is_some_and(|x| x.bytes().any(|b| b.is_ascii_alphabetic()))
 }
 
-fn printable(s: &str, limit: usize) -> bool {
+pub(crate) fn printable(s: &str, limit: usize) -> bool {
     !s.is_empty()
         && s.chars().count() <= limit
         && !s.chars().any(|c| {

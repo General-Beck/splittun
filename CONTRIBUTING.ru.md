@@ -2,6 +2,8 @@
 
 Используйте Linux, Rust 1.88 или новее, Cargo, rustfmt, Clippy, GCC, jq, curl, openssl, iproute2, nftables, util-linux, dpkg-dev, Node.js и npm. Сборка пакета также требует desktop-file-utils. Для демотестов нужен хотя бы один активный интерфейс кроме lo. Используйте обычного пользователя, не root.
 
+Тест мониторинга TUI использует Python 3.11 или новее (только стандартную библиотеку) для работы с псевдотерминалом и временным Unix-сокетом. Для запуска SplitTun Python не нужен.
+
 ```bash
 npm install --prefix target/ui --no-save --ignore-scripts jsdom@26.1.0
 bash tests/check.sh
@@ -17,4 +19,6 @@ bash tests/check.sh
 
 ## GitHub Actions
 
-SplitTun CI проверяет обе редакции при push и pull request и хранит пакеты 14 дней. После успешного CI на main запустите SplitTun CD вручную для проверки и получения архива release без публикации. Публикация происходит при отправке тега vX.Y.Z, совпадающего с debian/changelog. Для этого коммита уже должен быть успешный CI на main. Повторно сборка не запускается.
+SplitTun CI проверяет обе редакции при push и pull request и хранит пакеты 14 дней. После успешного CI на main для точного коммита ручной запуск SplitTun CD на main только проверяет и упаковывает файлы. Для локального прогона распакуйте три комплекта CI в `inbox/{amd64,arm64,riscv64}` и выполните `bash ports/release-bundle.sh inbox target/rehearsal` с новым выходным каталогом.
+
+Публикация требует отправки точного тега, совпадения версий Cargo и Debian, статуса в changelog, отличного от `UNRELEASED`, и двуязычных заметок в `docs/releases/<версия Cargo>.md`. Стабильный тег имеет вид `vX.Y.Z`. Версия Debian `0.13.0~rc1-1` соответствует тегу `v0.13.0-rc1`: это предварительный выпуск без замены Latest. Версии dev отклоняются. На этапе подготовки теги не отправляйте.

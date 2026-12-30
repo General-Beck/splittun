@@ -33,6 +33,10 @@ h2{font-size:23px;line-height:1.15;letter-spacing:-.025em}
 .empty p{color:var(--text);font-size:17px;font-weight:650;margin-bottom:4px}
 .footnote{margin-top:11px}
 .actions{flex-wrap:wrap;margin-top:13px}
+.groups-head{flex-wrap:wrap}
+.groups-head .actions{margin:0}
+#failback-dialog input{font-variant-numeric:tabular-nums}
+#failback-message{font-size:14px;overflow-wrap:anywhere}
 button{font:650 13px var(--ui);min-height:38px;padding:8px 13px;border:1px solid #516171;border-radius:7px;background:#202936;color:var(--text);cursor:pointer}
 button:hover:not(:disabled){background:#2d3a48}
 button.primary{background:var(--mint);border-color:var(--mint);color:#182a22}
@@ -110,9 +114,22 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:48vh;overflow:auto;ba
 .direct-item span{min-width:0}
 @media (max-width: 700px) { #apps-rows td:is(:nth-child(3), :nth-child(4)) { min-width: 145px; } }
 .detail.outside{color:var(--warn);font-family:var(--ui);font-size:13px}
-.group-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px}
+.group-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr));gap:12px}
 .group-card{display:flex;flex-direction:column;min-width:0;padding:14px;border:1px solid var(--line);border-radius:9px}
 .group-card h3{margin:0;font-size:16px;overflow-wrap:anywhere}
+.group-health{margin:10px 0;padding:9px 11px;background:#121920;border:1px solid var(--line);border-radius:7px}
+.health-label{display:flex;align-items:baseline;gap:8px;font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.health-label::before{content:"";width:7px;height:7px;flex:none;border-radius:50%;background:currentColor}
+.health-label.route{color:#a4d6ff}
+.health-label.ok{color:var(--mint)}
+.health-label.warn{color:var(--warn)}
+.health-label.bad{color:var(--red)}
+.group-health .detail{line-height:1.55}
+.group-health time{display:block;color:var(--text);font-variant-numeric:tabular-nums}
+.monitor-controls{display:grid;gap:6px;margin-bottom:6px}
+.monitor-controls button{min-height:32px;padding:6px 8px}
+.monitor-controls .detail:empty{display:none}
+.monitor-controls p{padding:5px 0;line-height:1.5;border-bottom:1px solid var(--line)}
 .group-card ul{margin:10px 0 0;padding:0;list-style:none}
 .group-card li{overflow-wrap:anywhere}
 .group-card .actions{margin-top:auto;padding-top:12px}

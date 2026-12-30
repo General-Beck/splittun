@@ -71,6 +71,7 @@ fn eight_parallel_logins() {
         });
     }
     let state = Status {
+        failback: Default::default(),
         exits: Default::default(),
         exit_reasons: Default::default(),
         waiting: vec![],

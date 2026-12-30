@@ -2,11 +2,12 @@ use crate::{
     engine::{self, Diagnostic, DnsCache, Kernel, Plan, Snapshot},
     i18n,
     model::*,
+    monitor::{Mode, Monitor},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read, Write},
     os::{
@@ -21,7 +22,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -39,6 +40,11 @@ struct Disk {
     dns: DnsCache,
     #[serde(default)]
     last_networks: engine::NetworkCache,
+    // Preferences are not part of either routing config or the launch guard.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    paused_groups: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failback_timers: Option<Timers>,
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(stream: &UnixStream, limit: u64) -> Result<T> {
@@ -98,7 +104,11 @@ struct Envelope {
     request: Request,
 }
 
-fn exchange<T: serde::de::DeserializeOwned>(path: &Path, req: Request) -> Result<T> {
+fn exchange<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    req: Request,
+    timeout: Duration,
+) -> Result<T> {
     let mut stream = UnixStream::connect(path).with_context(|| {
         tfmt!(
             "Нет доступа к {} (проверьте сервис и членство в группе splittun)",
@@ -106,8 +116,8 @@ fn exchange<T: serde::de::DeserializeOwned>(path: &Path, req: Request) -> Result
             path.display()
         )
     })?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.set_write_timeout(Some(TIMEOUT))?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
     let envelope = Envelope {
         locale: Some(i18n::language().to_owned()),
         request: req,
@@ -117,7 +127,34 @@ fn exchange<T: serde::de::DeserializeOwned>(path: &Path, req: Request) -> Result
 }
 
 pub fn rpc(path: &Path, req: Request) -> Result<Response> {
-    match exchange(path, req)? {
+    rpc_timeout(path, req, TIMEOUT)
+}
+
+pub(crate) fn tui_health(path: &Path, request: Request) -> Result<Response> {
+    rpc_timeout(path, request, Duration::from_secs(3))
+}
+
+fn rpc_timeout(path: &Path, req: Request, timeout: Duration) -> Result<Response> {
+    match exchange(path, req, timeout)? {
+        Response::Error(e)
+            if e.starts_with("unknown variant `failback_settings`")
+                || e.starts_with("unknown variant `set_failback`") =>
+        {
+            bail!(tr!(
+                "Таймеры недоступны. Обновите и перезапустите службу SplitTun.",
+                "Timers unavailable. Update and restart the SplitTun service."
+            ))
+        }
+        Response::Error(e)
+            if ["health", "health_events", "set_group_monitor"]
+                .iter()
+                .any(|op| e.starts_with(&format!("unknown variant `{op}`"))) =>
+        {
+            bail!(tr!(
+                "Наблюдения недоступны. Обновите и перезапустите службу SplitTun.",
+                "Health observations unavailable. Update and restart the SplitTun service."
+            ))
+        }
         Response::Error(e) if e.starts_with("unknown variant `events`") => bail!(tr!(
             "Журнал недоступен. Обновите и перезапустите службу SplitTun.",
             "Exit history unavailable. Update and restart the SplitTun service."
@@ -161,7 +198,7 @@ pub fn check_disabled(socket: &Path, state: Option<&Path>) -> Result<()> {
         };
         disk
     } else {
-        let mut reply: Value = exchange(socket, Request::Status)?;
+        let mut reply: Value = exchange(socket, Request::Status, TIMEOUT)?;
         ensure!(
             reply["type"] == "status",
             tr!("Нет статуса службы", "Service status unavailable")
@@ -241,6 +278,9 @@ pub fn diagnostics(socket: &Path, status: &Status) -> Vec<String> {
     }
     for (name, exit) in &status.exits {
         lines.push(format!("{name} → {}", exit.label()));
+        if let Some(wait) = status.failback.get(name) {
+            lines.push(format!("  {}", wait.label()));
+        }
         if let Some(reason) = status.exit_reasons.get(name) {
             lines.push(format!("  {}", reason.label()));
             match events(socket, 1, Some(name.clone()), None) {
@@ -414,10 +454,13 @@ impl History {
 }
 
 struct Controller {
+    guard: engine::failback::Guard,
+    startup_timers: Option<Timers>,
     path: PathBuf,
     demo: bool,
     disk: Disk,
     current: Option<Plan>,
+    monitor: Monitor,
     history: History,
     warnings: Vec<Diagnostic>,
     refresh_error: Option<Diagnostic>,
@@ -435,17 +478,47 @@ impl Controller {
                 "State contains both an active policy and a pending cleanup"
             )
         );
+        ensure!(
+            disk.paused_groups.len() <= MAX_GROUPS
+                && disk.paused_groups.iter().all(|name| printable(name, 40)),
+            tr!(
+                "Неверные настройки наблюдения",
+                "Invalid monitoring preferences"
+            )
+        );
+        let timers = disk.failback_timers.unwrap_or_default();
+        ensure!(
+            timers.valid(),
+            tr!("Неверные таймеры возврата", "Invalid failback timers")
+        );
+        let mut guard = engine::failback::Guard::default();
+        guard.configure(timers);
+        let mut monitor = Monitor::default();
+        monitor.set_paused(&disk.paused_groups);
         Ok(Self {
+            guard,
+            startup_timers: None,
             path,
             demo,
             disk,
             current: None,
+            monitor,
             history: History::default(),
             warnings: vec![],
             refresh_error: None,
         })
     }
     fn apply_config(&mut self, config: Config, new: bool) -> Result<()> {
+        self.reconcile(config, new, false)
+    }
+    fn reconcile(&mut self, config: Config, new: bool, quick: bool) -> Result<()> {
+        let result = self.try_reconcile(config, new, quick);
+        if result.is_err() {
+            self.guard.interrupt();
+        }
+        result
+    }
+    fn try_reconcile(&mut self, config: Config, new: bool, quick: bool) -> Result<()> {
         ensure!(
             !self.disk.state.cleanup_pending,
             tr!(
@@ -453,15 +526,37 @@ impl Controller {
                 "Finish disabling the previous policy first"
             )
         );
-        let mut next = self.disk.clone();
         let snap = Snapshot::read()?;
-        let plan = engine::plan(&config, &snap, &mut next.dns, &mut next.last_networks, true)?;
+        let mut guard = self.guard.clone();
+        let holds = guard.observe(&config, &snap, Instant::now());
+        if quick
+            && self
+                .current
+                .as_ref()
+                .is_some_and(|p| !p.needs_update(&config, &snap, &holds))
+        {
+            self.guard = guard;
+            return Ok(());
+        }
+        let mut next = self.disk.clone();
+        let plan = engine::plan(
+            &config,
+            &snap,
+            &mut next.dns,
+            &mut next.last_networks,
+            true,
+            &holds,
+        )?;
         next.dns.retain(|name, _| {
             config
                 .rules
                 .iter()
                 .any(|r| r.enabled && r.kind == Kind::Domain && &r.value == name)
         });
+        if new {
+            next.paused_groups
+                .retain(|name| config.groups.iter().any(|g| &g.name == name));
+        }
         next.state.active = Some(config);
         let changed = self
             .current
@@ -493,6 +588,21 @@ impl Controller {
         self.warnings = plan.warnings.clone();
         self.warnings.extend(cleanup);
         self.refresh_error = None;
+        self.monitor.set_paused(&next.paused_groups);
+        if new {
+            self.monitor.reset();
+        } else if changed || missing || self.current.as_ref().is_some_and(|p| p.exits != plan.exits)
+        {
+            self.monitor.reset_path();
+        }
+        // Start the hold clock only after a successful installation. A
+        // preview or failed commit must never create a fictitious backup.
+        guard.commit(
+            next.state.active.as_ref().unwrap(),
+            &plan.exits,
+            Instant::now(),
+        );
+        self.guard = guard;
         let previous = self.current.replace(plan);
         let old = std::mem::replace(&mut self.disk, next);
         if let (Some(previous), Some(current)) = (&previous, &self.current) {
@@ -511,6 +621,8 @@ impl Controller {
             store(&self.path, &next)?;
             self.disk = next;
             self.current = None;
+            self.guard.clear();
+            self.monitor.reset();
             self.warnings.clear();
             self.refresh_error = None;
         }
@@ -598,6 +710,7 @@ impl Controller {
     // the authoritative state and never claim an unverified live installation.
     fn report(&self) -> Response {
         let mut status = Status {
+            failback: Default::default(),
             exits: Default::default(),
             exit_reasons: Default::default(),
             waiting: vec![],
@@ -628,6 +741,7 @@ impl Controller {
                 if status.installed {
                     status.exits = plan.exits.clone();
                     status.exit_reasons = plan.reasons.clone();
+                    status.failback = self.guard.pending(&plan.reasons, Instant::now());
                     if let Some(active) = &status.state.active {
                         status.waiting = active
                             .rules
@@ -653,8 +767,115 @@ impl Controller {
         }
         Response::Status(status)
     }
+    fn health_report(&self) -> Response {
+        let mut report = self
+            .monitor
+            .report(self.disk.state.active.as_ref(), self.current.as_ref());
+        if let Some(plan) = &self.current {
+            let waits = self.guard.pending(&plan.reasons, Instant::now());
+            for row in &mut report.groups {
+                row.failback = waits.get(&row.group).copied();
+            }
+        }
+        Response::Health(report)
+    }
+    fn failback_settings(&self) -> FailbackSettings {
+        FailbackSettings {
+            timers: self
+                .startup_timers
+                .or(self.disk.failback_timers)
+                .unwrap_or_default(),
+            locked: self.startup_timers.is_some(),
+        }
+    }
+    fn set_startup_timers(&mut self, timers: Option<Timers>) {
+        self.startup_timers = timers;
+        self.guard.configure(self.failback_settings().timers);
+    }
     fn execute(&mut self, req: Request) -> Result<Response> {
         match req {
+            Request::FailbackSettings => {
+                return Ok(Response::FailbackSettings(self.failback_settings()));
+            }
+            Request::SetFailback { expected, timers } => {
+                let current = self.failback_settings();
+                ensure!(
+                    !current.locked,
+                    tr!(
+                        "Таймеры заданы при запуске службы. Измените параметры запуска.",
+                        "Timers are locked by daemon startup options."
+                    )
+                );
+                ensure!(
+                    timers.valid(),
+                    tr!(
+                        "Введите целые числа от 0 до 3600 секунд.",
+                        "Enter whole seconds from 0 to 3600."
+                    )
+                );
+                ensure!(
+                    current.timers == expected,
+                    tr!(
+                        "Таймеры уже изменены. Откройте настройки заново.",
+                        "Timers have changed. Reopen settings."
+                    )
+                );
+                if timers != current.timers {
+                    let mut next = self.disk.clone();
+                    next.failback_timers = (timers != Timers::default()).then_some(timers);
+                    store(&self.path, &next)?;
+                    self.disk = next;
+                    self.guard.configure(timers);
+                }
+                return Ok(Response::FailbackSettings(self.failback_settings()));
+            }
+            Request::HealthEvents {
+                limit,
+                group,
+                before,
+            } => {
+                return Ok(Response::HealthEvents(self.monitor.events(
+                    group.as_deref(),
+                    before,
+                    limit,
+                )));
+            }
+            Request::SetGroupMonitor {
+                group,
+                interface,
+                paused,
+            } => {
+                ensure!(
+                    self.monitor.mode == Mode::Routes,
+                    tr!("Нужен режим --monitor-routes", "Requires --monitor-routes")
+                );
+                ensure!(
+                    self.current
+                        .as_ref()
+                        .is_some_and(|p| p.exits.contains_key(&group))
+                        && self.disk.state.active.as_ref().is_some_and(|c| c
+                            .groups
+                            .iter()
+                            .any(|g| g.name == group && g.interface == interface)),
+                    tr!(
+                        "Назначение изменилось или неактивно. Обновите отчёт.",
+                        "Assignment changed or inactive. Refresh the report."
+                    )
+                );
+                let mut next = self.disk.clone();
+                let changed = if paused {
+                    next.paused_groups.insert(group)
+                } else {
+                    next.paused_groups.remove(&group)
+                };
+                if changed {
+                    store(&self.path, &next)?;
+                    self.monitor.set_paused(&next.paused_groups);
+                    self.disk = next;
+                }
+                return Ok(self.health_report());
+            }
+            Request::Health => return Ok(self.health_report()),
             Request::Events {
                 limit,
                 group,
@@ -704,12 +925,17 @@ impl Controller {
             Request::Status => {}
             Request::Preview => {
                 let snap = Snapshot::read()?;
+                let holds =
+                    self.guard
+                        .clone()
+                        .observe(&self.disk.state.draft, &snap, Instant::now());
                 let plan = engine::plan(
                     &self.disk.state.draft,
                     &snap,
                     &mut self.disk.dns.clone(),
                     &mut self.disk.last_networks.clone(),
                     true,
+                    &holds,
                 )?;
                 return Ok(Response::Preview {
                     text: plan.preview(),
@@ -850,7 +1076,16 @@ fn activated() -> Result<UnixListener> {
     Ok(listener)
 }
 
-pub fn daemon(socket: &Path, state: PathBuf, demo: bool) -> Result<()> {
+pub fn daemon(
+    socket: &Path,
+    state: PathBuf,
+    demo: bool,
+    mode: Mode,
+    startup_timers: Option<Timers>,
+) -> Result<()> {
+    let mode = if demo { Mode::Off } else { mode };
+    #[cfg(feature = "health-lab")]
+    mode.validate(&state)?;
     let listener = if demo {
         ensure!(
             socket != Path::new(SOCKET),
@@ -895,6 +1130,8 @@ pub fn daemon(socket: &Path, state: PathBuf, demo: bool) -> Result<()> {
         activated()?
     };
     let mut controller = Controller::new(state, demo)?;
+    controller.set_startup_timers(startup_timers);
+    controller.monitor.mode = mode;
     if let Err(e) = controller.restore() {
         let msg = Diagnostic::new(|| {
             tfmt!(
@@ -906,6 +1143,26 @@ pub fn daemon(socket: &Path, state: PathBuf, demo: bool) -> Result<()> {
         controller.warnings.push(msg);
     }
     let ctl = Arc::new(Mutex::new(controller));
+    if let Some(interval) = mode.interval() {
+        let observer = ctl.clone();
+        std::thread::Builder::new()
+            .name("health".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(interval);
+                    let job = {
+                        let Ok(ctl) = observer.lock() else { return };
+                        ctl.monitor
+                            .job(ctl.disk.state.active.as_ref(), ctl.current.as_ref())
+                    };
+                    if let Some(job) = job {
+                        let batch = job.run();
+                        let Ok(mut ctl) = observer.lock() else { return };
+                        ctl.monitor.accept(batch);
+                    }
+                }
+            })?;
+    }
     let poll = ctl.clone();
     std::thread::spawn(move || {
         let mut ticks = 0;
@@ -915,7 +1172,7 @@ pub fn daemon(socket: &Path, state: PathBuf, demo: bool) -> Result<()> {
                 return;
             };
             ticks = (ticks + 1) % 6;
-            if ticks != 0 {
+            let result = if ticks != 0 {
                 // Only re-resolve DNS or rewrite a policy early when the group decision changes.
                 let Some(active) = ctl.disk.state.active.as_ref() else {
                     continue;
@@ -923,13 +1180,12 @@ pub fn daemon(socket: &Path, state: PathBuf, demo: bool) -> Result<()> {
                 if !active.groups.iter().any(|g| g.fallback != Fallback::Block) {
                     continue;
                 }
-                if let (Some(plan), Ok(snap)) = (&ctl.current, Snapshot::read())
-                    && !plan.exit_changed(active, &snap)
-                {
-                    continue;
-                }
-            }
-            if let Err(e) = ctl.refresh() {
+                let config = active.clone();
+                ctl.reconcile(config, false, true)
+            } else {
+                ctl.refresh()
+            };
+            if let Err(e) = result {
                 let msg = Diagnostic::new(|| {
                     tfmt!(
                         "Не удалось обновить политику: {e:#}",
@@ -1250,6 +1506,221 @@ mod tests {
             request,
         };
         assert!(encode(&envelope, MAX_REQUEST).is_err());
+    }
+
+    #[test]
+    fn failback_preferences_are_atomic_persistent_and_independent() -> Result<()> {
+        let file = Fixture::new();
+        fs::write(&file.0, include_bytes!("../tests/state-0.11.json"))?;
+        let mut ctl = Controller::new(file.0.clone(), true)?;
+        let old = serde_json::to_value(&ctl.disk.state)?;
+        let zero = Timers::default();
+        let chosen = Timers {
+            failback_delay: 3600,
+            primary_stable: 15,
+        };
+        let update = |expected, timers| Request::SetFailback { expected, timers };
+        let bytes = fs::read(&file.0)?;
+        assert_eq!(ctl.failback_settings().timers, zero);
+        ctl.execute(Request::FailbackSettings)?;
+        ctl.execute(update(zero, zero))?;
+        for bad in [
+            Timers {
+                failback_delay: 3601,
+                ..zero
+            },
+            Timers {
+                primary_stable: 3601,
+                ..zero
+            },
+        ] {
+            assert!(ctl.execute(update(zero, bad)).is_err());
+        }
+        assert_eq!(fs::read(&file.0)?, bytes);
+        ctl.execute(update(zero, chosen))?;
+        assert!(ctl.execute(update(zero, zero)).is_err());
+        let mut ctl = Controller::new(file.0.clone(), true)?;
+        assert_eq!(ctl.failback_settings().timers, chosen);
+        assert_eq!(ctl.monitor.mode, Mode::Off);
+        assert_eq!(serde_json::to_value(&ctl.disk.state)?, old);
+        ctl.set_startup_timers(Some(zero));
+        assert!(ctl.failback_settings().locked);
+        assert_eq!(ctl.failback_settings().timers, zero);
+        assert!(ctl.execute(update(zero, chosen)).is_err());
+        ctl.set_startup_timers(None);
+        assert_eq!(ctl.failback_settings().timers, chosen);
+        ctl.path = file.0.join("not-a-directory");
+        assert!(ctl.execute(update(chosen, zero)).is_err());
+        assert_eq!(ctl.failback_settings().timers, chosen);
+        ctl.path = file.0.clone();
+        ctl.execute(update(chosen, zero))?;
+        assert!(!fs::read_to_string(&file.0)?.contains("failback_timers"));
+        assert_eq!(serde_json::to_value(&ctl.disk.state)?, old);
+        let mut broken = old;
+        broken["failback_timers"] = json!({"failback_delay":3601,"primary_stable":0});
+        fs::write(&file.0, serde_json::to_vec(&broken)?)?;
+        assert!(Controller::new(file.0.clone(), true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn group_pause_persists_without_editing_rules_or_starting_monitor() {
+        let file = Fixture::new();
+        fs::write(&file.0, include_bytes!("../tests/state-0.11.json")).unwrap();
+        engine::TEST_COMMAND.set(|_, args| backend(args));
+        let mut ctl = Controller::new(file.0.clone(), true).unwrap();
+        ctl.restore().unwrap();
+        let setting = |dev: &str, paused| Request::SetGroupMonitor {
+            group: "Work".into(),
+            interface: dev.into(),
+            paused,
+        };
+        assert!(ctl.execute(setting("vpn0", true)).is_err());
+        ctl.monitor.mode = Mode::Routes;
+        assert!(ctl.execute(setting("wan0", true)).is_err()); // draft only
+        let before = serde_json::to_value(&ctl.disk.state).unwrap();
+        let late = ctl
+            .monitor
+            .job(ctl.disk.state.active.as_ref(), ctl.current.as_ref())
+            .unwrap();
+        let Response::Health(paused) = ctl.execute(setting("vpn0", true)).unwrap() else {
+            panic!()
+        };
+        assert!(paused.groups[0].paused);
+        ctl.monitor.accept(late.run());
+        assert!(
+            ctl.monitor
+                .job(ctl.disk.state.active.as_ref(), ctl.current.as_ref())
+                .is_none()
+        );
+        assert_eq!(before, serde_json::to_value(&ctl.disk.state).unwrap());
+        assert!(ctl.history.0.is_empty());
+        let mut ctl = Controller::new(file.0.clone(), true).unwrap();
+        ctl.restore().unwrap();
+        assert_eq!(ctl.monitor.mode, Mode::Off);
+        ctl.monitor.mode = Mode::Routes;
+        let Response::Health(report) = ctl.execute(Request::Health).unwrap() else {
+            panic!()
+        };
+        assert!(report.groups[0].paused);
+        let Response::Health(report) = ctl.execute(setting("vpn0", false)).unwrap() else {
+            panic!()
+        };
+        assert!(!report.groups[0].paused && !report.groups[0].fresh);
+        assert_eq!(before, serde_json::to_value(&ctl.disk.state).unwrap());
+        assert!(
+            !serde_json::to_value(&ctl.disk)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("paused_groups")
+        );
+        ctl.disable().unwrap();
+        assert!(ctl.execute(setting("vpn0", true)).is_err());
+    }
+
+    #[test]
+    fn health_only_tracks_active_assignments_and_discards_late_batches() {
+        let file = Fixture::new();
+        fs::write(&file.0, include_bytes!("../tests/state-0.11.json")).unwrap();
+        engine::TEST_COMMAND.set(|_, args| backend(args));
+        let mut ctl = Controller::new(file.0.clone(), true).unwrap();
+        ctl.restore().unwrap();
+        let read = |ctl: &mut Controller| {
+            let Response::Health(report) = ctl.execute(Request::Health).unwrap() else {
+                panic!()
+            };
+            serde_json::to_value(report).unwrap()
+        };
+        assert_eq!(read(&mut ctl), json!({"mode":"off", "groups":[]}));
+        assert!(
+            ctl.monitor
+                .job(ctl.disk.state.active.as_ref(), ctl.current.as_ref())
+                .is_none()
+        );
+        // Exercise the live monitor lifecycle without installing a real policy.
+        ctl.monitor.mode = Mode::Routes;
+        let job = |ctl: &Controller| {
+            ctl.monitor
+                .job(ctl.disk.state.active.as_ref(), ctl.current.as_ref())
+                .unwrap()
+        };
+        let pending = read(&mut ctl);
+        assert_eq!(pending["groups"][0]["interface"], "vpn0"); // draft is wan0
+        assert_eq!(pending["groups"][0]["fresh"], false);
+        let active = ctl.disk.state.active.clone().unwrap();
+        let batch = job(&ctl).run();
+        ctl.execute(Request::Save {
+            revision: 113,
+            config: Config::default(),
+        })
+        .unwrap();
+        let saved = fs::read(&file.0).unwrap();
+        ctl.monitor.accept(batch);
+        ctl.refresh().unwrap();
+        let current = read(&mut ctl);
+        assert_eq!(current["groups"][0]["fresh"], true);
+        assert_eq!(current["groups"][0]["state"], "unknown");
+        assert_eq!(current["groups"][0]["interface"], "vpn0");
+        assert!(
+            current["groups"][0]["last_checked_utc"]
+                .as_str()
+                .unwrap()
+                .ends_with('Z')
+        );
+        assert!(current["groups"][0]["last_full_success_utc"].is_null());
+        assert_eq!(saved, fs::read(&file.0).unwrap());
+        assert!(ctl.history.0.is_empty());
+        let Response::Status(status) = ctl.execute(Request::Status).unwrap() else {
+            panic!()
+        };
+        assert!(
+            serde_json::to_value(status)
+                .unwrap()
+                .get("health")
+                .is_none()
+        );
+
+        let late = job(&ctl);
+        ctl.apply_config(active.clone(), true).unwrap();
+        ctl.monitor.accept(late.run());
+        assert_eq!(read(&mut ctl), pending);
+        let late = job(&ctl);
+        let mut changed = active.clone();
+        changed.groups[0].fallback = Fallback::System;
+        ctl.apply_config(changed, false).unwrap();
+        ctl.monitor.accept(late.run());
+        let current = read(&mut ctl);
+        assert_eq!(current["groups"][0]["exit"]["mode"], "system");
+        assert_eq!(current["groups"][0]["fresh"], false);
+        let late = job(&ctl);
+        ctl.disable().unwrap();
+        ctl.monitor.accept(late.run());
+        assert_eq!(read(&mut ctl)["groups"], json!([]));
+        ctl.apply_config(active, true).unwrap();
+        assert_eq!(read(&mut ctl), pending);
+    }
+
+    #[test]
+    fn health_older_daemon_returns_localized_restart_hint() {
+        let file = Fixture::new();
+        let socket = file.0.with_extension("sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut conn, _) = listener.accept().unwrap();
+                let value: serde_json::Value = read_json(&conn, MAX_REQUEST).unwrap();
+                assert_eq!(value["op"], "health");
+                assert_eq!(value.as_object().unwrap().len(), 2);
+                let error = Response::Error("unknown variant `health`, expected `status`".into());
+                conn.write_all(&reply_bytes(error).unwrap()).unwrap();
+            }
+        });
+        for (en, hint) in [(true, "restart"), (false, "перезапустите")] {
+            let error = i18n::with_language(en, || rpc(&socket, Request::Health)).unwrap_err();
+            assert!(error.to_string().contains(hint));
+        }
+        server.join().unwrap();
     }
 
     #[test]

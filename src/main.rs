@@ -3,11 +3,13 @@ mod i18n;
 mod about;
 mod desktop;
 mod engine;
+mod health;
 #[cfg(feature = "desktop")]
 mod icons;
 #[cfg(feature = "desktop")]
 mod login;
 mod model;
+mod monitor;
 mod service;
 #[cfg(feature = "desktop")]
 mod tray;
@@ -45,6 +47,29 @@ enum CliCommand {
     },
     #[command(about=tr!("Состояние подключений и выбранные выходы групп","Connection status and effective group exits"))]
     Connections,
+    #[command(about=tr!("Наблюдения службы за действующими группами", "Show daemon observations for active groups"))]
+    Health {
+        #[arg(long, help=tr!("Вывести отчёт в JSON", "Print the report as JSON"))]
+        json: bool,
+    },
+    #[command(about=tr!("История состояний групп, отдельно от смен выхода","Group health changes, separate from exit history"))]
+    HealthEvents {
+        #[arg(long, default_value_t = 20, value_parser=clap::value_parser!(u8).range(1..=20),help=tr!("Число записей (1–20)","Number of entries (1–20)"))]
+        limit: u8,
+        #[arg(long,help=tr!("Только указанная группа","Only this group"))]
+        group: Option<String>,
+        #[arg(long,help=tr!("Раньше указанного номера","Before this sequence number"))]
+        before: Option<u64>,
+        #[arg(long,help=tr!("Вывести массив JSON","Print a JSON array"))]
+        json: bool,
+    },
+    #[command(about=tr!("Включить или приостановить наблюдение за действующей группой","Resume or pause monitoring for an active group"))]
+    GroupMonitor {
+        #[arg(help=tr!("Имя группы с действующим назначением","Name of a group with an active assignment"))]
+        group: String,
+        #[arg(value_parser=["on","off"],help=tr!("on: возобновить, off: приостановить. Требуется --monitor-routes","on: resume, off: pause. Requires --monitor-routes"))]
+        action: String,
+    },
     #[command(about=tr!("Смены выхода с запуска службы, сначала новые","Exit changes since daemon start, newest first"))]
     Events {
         #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u8).range(1..=20), help=tr!("Число записей (1–20)", "Number of entries (1–20)"))]
@@ -65,6 +90,11 @@ enum CliCommand {
     About {
         #[arg(help = tr!("Вывести метаданные сборки в JSON", "Print build metadata as JSON"))]
         #[arg(long)]
+        json: bool,
+    },
+    #[command(about = tr!("Разобрать журнал HEALTH из stdin без сетевых запросов", "Replay a HEALTH log from stdin without network requests"))]
+    HealthReplay {
+        #[arg(long, help = tr!("Вывести отчёт в JSON", "Print the report as JSON"))]
         json: bool,
     },
     #[command(about = tr!("Показать интерфейсы, черновик и действующие правила", "Show interfaces, draft and active rules"))]
@@ -189,6 +219,15 @@ enum CliCommand {
     Daemon {
         #[arg(long, default_value = "/var/lib/splittun/state.json")]
         state: PathBuf,
+        #[arg(long, help=tr!("Наблюдать за локальными маршрутами групп без сетевых проб", "Observe local group routes without sending probes"))]
+        monitor_routes: bool,
+        #[arg(long,value_parser=clap::value_parser!(u64).range(0..=3600),help=tr!("Минимум на резерве, с (0–3600). Фиксирует оба таймера", "Minimum on backup, seconds (0–3600). Locks both timers"))]
+        failback_delay: Option<u64>,
+        #[arg(long,value_parser=clap::value_parser!(u64).range(0..=3600),help=tr!("Стабильность основного маршрута, с (0–3600). Фиксирует оба таймера", "Continuous primary availability, seconds (0–3600). Locks both timers"))]
+        primary_stable: Option<u64>,
+        #[cfg(feature = "health-lab")]
+        #[arg(long, conflicts_with="monitor_routes", help=tr!("Проверки только в изолированной VM", "Isolated guest checks only"))]
+        monitor_lab: bool,
     },
 }
 
@@ -425,6 +464,101 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        CliCommand::Health { json } => {
+            let Response::Health(report) = service::rpc(socket, Request::Health)? else {
+                bail!(tr!("Неверный ответ службы", "Unexpected service response"));
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                report.print();
+            }
+            Ok(())
+        }
+        CliCommand::GroupMonitor { group, action } => {
+            let Response::Health(report) = service::rpc(socket, Request::Health)? else {
+                bail!(tr!("Неверный ответ службы", "Unexpected service response"));
+            };
+            ensure!(
+                report.mode == monitor::Mode::Routes,
+                tr!("Нужен режим --monitor-routes", "Requires --monitor-routes")
+            );
+            let interface = report
+                .groups
+                .into_iter()
+                .find(|r| r.group == group)
+                .with_context(|| {
+                    tfmt!(
+                        "Нет активного назначения: {group}",
+                        "No active assignment: {group}"
+                    )
+                })?
+                .interface;
+            let paused = action == "off";
+            let Response::Health(_) = service::rpc(
+                socket,
+                Request::SetGroupMonitor {
+                    group: group.clone(),
+                    interface,
+                    paused,
+                },
+            )?
+            else {
+                bail!(tr!("Неверный ответ службы", "Unexpected service response"));
+            };
+            println!(
+                "{group}: {}",
+                if paused {
+                    tr!("мониторинг приостановлен", "monitoring paused")
+                } else {
+                    tr!("мониторинг включён", "monitoring enabled")
+                }
+            );
+            Ok(())
+        }
+        CliCommand::HealthEvents {
+            limit,
+            group,
+            before,
+            json,
+        } => {
+            let Response::HealthEvents(events) = service::rpc(
+                socket,
+                Request::HealthEvents {
+                    limit: limit.into(),
+                    group,
+                    before,
+                },
+            )?
+            else {
+                bail!(tr!("Неверный ответ службы", "Unexpected service response"));
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&events)?);
+            } else {
+                println!(
+                    "{}",
+                    tr!(
+                        "Состояния групп · UTC · с запуска службы",
+                        "Group health · UTC · since daemon start"
+                    )
+                );
+                if events.is_empty() {
+                    println!("{}", tr!("Нет записей", "No entries"));
+                }
+                for e in events {
+                    println!(
+                        "#{} {} · {}: {} → {}",
+                        e.sequence,
+                        e.timestamp,
+                        e.group,
+                        e.previous.label(),
+                        e.new.label()
+                    );
+                }
+            }
+            Ok(())
+        }
         CliCommand::Events {
             limit,
             group,
@@ -477,6 +611,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        CliCommand::HealthReplay { json } => health::run(std::io::stdin().lock(), json),
         CliCommand::Status => print_rpc(socket, Request::Status),
         CliCommand::CheckDisabled { state } => service::check_disabled(socket, state.as_deref()),
         CliCommand::Config => {
@@ -819,8 +954,33 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
-        CliCommand::Demo { state } => service::daemon(socket, state, true),
-        CliCommand::Daemon { state } => service::daemon(socket, state, false),
+        CliCommand::Demo { state } => {
+            service::daemon(socket, state, true, monitor::Mode::Off, Default::default())
+        }
+        CliCommand::Daemon {
+            state,
+            monitor_routes,
+            failback_delay,
+            primary_stable,
+            #[cfg(feature = "health-lab")]
+            monitor_lab,
+        } => {
+            let guard =
+                (failback_delay.is_some() || primary_stable.is_some()).then_some(model::Timers {
+                    failback_delay: failback_delay.unwrap_or_default(),
+                    primary_stable: primary_stable.unwrap_or_default(),
+                });
+            #[cfg(feature = "health-lab")]
+            if monitor_lab {
+                return service::daemon(socket, state, false, monitor::Mode::Lab, guard);
+            }
+            let mode = if monitor_routes {
+                monitor::Mode::Routes
+            } else {
+                monitor::Mode::Off
+            };
+            service::daemon(socket, state, false, mode, guard)
+        }
         CliCommand::Lookup { domain } => {
             use std::{
                 collections::BTreeSet,

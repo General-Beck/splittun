@@ -22,8 +22,13 @@ d=$b/$arch
 sys=$d/root
 if [[ ! -L $sys/lib ]]; then
     mkdir -p "$d/link"
-    ln -sfn "$d/root/usr" "$d/link/usr"
-    ln -sfn usr/lib "$d/link/lib"
+    # Both editions can prepare the same sysroot concurrently. Do not unlink
+    # a working symlink or follow it into a directory when another job wins.
+    ensure_link() {
+        ln -sT "$1" "$2" 2>/dev/null || [[ -L $2 && $(readlink "$2") == "$1" ]]
+    }
+    ensure_link "$d/root/usr" "$d/link/usr"
+    ensure_link usr/lib "$d/link/lib"
     sys=$d/link
 fi
 lib=$sys/usr/lib/$cpu-linux-gnu

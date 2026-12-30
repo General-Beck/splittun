@@ -33,26 +33,17 @@ jobs:
           sha=$(git rev-parse HEAD)
           git merge-base --is-ancestor "$sha" origin/main
           version=$(dpkg-parsechangelog -SVersion)
-          tag="v${version%%-*}"
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          [[ "$GITHUB_EVENT_NAME" != push || "$tag" == "$GITHUB_REF_NAME" ]]
+          cargo=$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
+          tag=$(bash ports/release-version.sh "$version" "$cargo" "$(dpkg-parsechangelog -SDistribution)" "$GITHUB_EVENT_NAME" "$GITHUB_REF")
+          test -s "docs/releases/$cargo.md"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           run=$(gh run list --workflow ci.yml --branch main --commit "$sha" --status success --json databaseId,event,headSha --jq '[.[]|select(.event=="push" or .event=="workflow_dispatch")][0].databaseId')
           [[ "$run" =~ ^[0-9]+$ ]] || { echo 'No successful CI on main for this commit'; exit 1; }
-          mkdir -p dist
           for arch in amd64 arm64 riscv64; do
             gh run download "$run" --name "ubuntu-$arch" --dir "inbox/$arch"
-            os=26.04
-            if [[ "$arch" == riscv64 ]]; then os=24.04; fi
-            for p in splittun splittun-cli; do
-              deb="${p}_${version}_$arch.deb"
-              tarball="$p-$version-ubuntu-$os-$arch.tar.gz"
-              cp "inbox/$arch/$deb" "inbox/$arch/$tarball" dist/
-            done
-            (cd dist && sha256sum *_"$arch".deb *-"$arch".tar.gz) | diff -u "inbox/$arch/SHA256SUMS-$arch" -
-            bash tests/packages.sh dist "$arch"
           done
-          (cd dist && sha256sum *.deb *.tar.gz >SHA256SUMS && sha256sum -c SHA256SUMS)
+          bash ports/release-bundle.sh inbox dist
+          cp "docs/releases/$cargo.md" dist/RELEASE-NOTES.md
           echo "Verified $tag from CI run $run ($sha)" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -85,4 +76,10 @@ jobs:
           cd dist
           sha256sum -c SHA256SUMS
           [[ $(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha) == "$GITHUB_SHA" ]]
-          gh release create "$TAG" --verify-tag --title "SplitTun ${TAG#v}" --generate-notes *.deb *.tar.gz SHA256SUMS
+          flags=()
+          if [[ "$TAG" =~ -rc[1-9][0-9]*$ ]]; then
+            flags=(--prerelease --latest=false)
+          elif [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            exit 1
+          fi
+          gh release create "$TAG" --verify-tag "${flags[@]}" --title "SplitTun ${TAG#v}" --notes-file RELEASE-NOTES.md *.deb *.tar.gz SHA256SUMS

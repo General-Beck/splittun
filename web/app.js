@@ -52,6 +52,7 @@ let startup = null, loginBusy = false, iconsLoaded = false;
 const pictures = new Map();
 const selectedApps = new Set();
 function showAccess(error = "") {
+  stopHealth();
   key = "";
   sessionStorage.removeItem("splittun-key");
   $("access-error").textContent = error;
@@ -72,6 +73,7 @@ $("access").addEventListener("submit", async e => {
   if (key === candidate && state && $("access").hidden) sessionStorage.setItem("splittun-key", key);
 });
 $("logout").addEventListener("click", () => {
+  stopHealth();
   sessionStorage.removeItem("splittun-key");
   location.replace("/");
 });
@@ -90,14 +92,15 @@ function editorError(dialog, field, error) {
   if ($(dialog).open) $(field).textContent = error.message;
   else notify(error.message, true);
 }
-async function rpc(request, endpoint = "/api", whole = false) {
+async function rpc(request, endpoint = "/api", whole = false, signal) {
   if (!key) throw Error(missingKey());
   const response = await fetch(endpoint, {
-    method: "POST",
+    method: "POST", signal,
     headers: {"Content-Type": "application/json", "Authorization": "Bearer " + key, "Accept-Language": language},
     body: JSON.stringify(request)
   });
   const responseBody = await response.json();
+  if (signal?.aborted) throw Error("Cancelled");
   if (response.status === 403) showAccess(responseBody.data);
   if (!response.ok || responseBody.type === "error") throw Error(responseBody.data || t("Запрос не выполнен.", "Request failed."));
   return whole ? responseBody : responseBody.data;
@@ -452,6 +455,7 @@ async function reloadApps(message, {failed = false, refresh = false} = {}) {
   // A successful write is authoritative even if the independent desktop request fails.
   // Discard old rows before exposing the new revision, including group launch buttons.
   const revision = ++listRevision;
+  restartHealth();
   apps = []; appsLoaded = false; appsError = "";
   if (!loginBusy) startup = null;
   render();
@@ -522,6 +526,7 @@ function reasonLabel(reason) {
   const reasons = {
     primary_ready:t("есть основной маршрут","primary route available"),
     primary_restored:t("основной маршрут восстановлен","primary route restored"),
+    failback_pending:t("ожидание устойчивого основного маршрута","waiting for stable primary route"),
     link_down:t("основной интерфейс выключен или отсутствует","primary link down or missing"),
     route_missing:t("нет подходящего основного маршрута","required primary route missing"),
     gateway_offlink:t("основной шлюз вне локальной сети","primary gateway off-link"),
@@ -529,13 +534,261 @@ function reasonLabel(reason) {
   };
   return Object.hasOwn(reasons,reason) ? reasons[reason] : t("причина неизвестна","reason unknown");
 }
+// Global timers have their own compare-and-set operation. Never send a draft,
+// replay a timed-out write, or replace an open form during a health poll.
+{
+  const dialog = $("failback-dialog"), form = $("failback-form");
+  const delay = $("failback-delay"), stable = $("primary-stable");
+  const save = $("failback-save"), close = $("failback-cancel"), message = $("failback-message");
+  let expected = null, sending = false, visit = 0;
+  function feedback(text, error = false) {
+    message.textContent = text;
+    message.classList.toggle("error", error);
+  }
+  function valid(value) {
+    return Number.isInteger(value) && value >= 0 && value <= 3600;
+  }
+  function read(field) {
+    return /^[0-9]+$/.test(field.value) ? Number(field.value) : NaN;
+  }
+  function validate() {
+    if (!expected || sending) return;
+    const d = read(delay), s = read(stable);
+    const ok = valid(d) && valid(s);
+    delay.setAttribute("aria-invalid", String(!valid(d)));
+    stable.setAttribute("aria-invalid", String(!valid(s)));
+    save.disabled = !ok || (d === expected.failback_delay && s === expected.primary_stable);
+    feedback(ok ? "" : t("Введите целые числа от 0 до 3600.", "Enter whole numbers from 0 to 3600."), !ok);
+  }
+  form.addEventListener("input", validate);
+  close.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("cancel", event => { if (sending) event.preventDefault(); });
+  $("failback-open").addEventListener("click", async () => {
+    if (dialog.open || sending) return;
+    const token = ++visit;
+    expected = null;
+    save.disabled = delay.disabled = stable.disabled = true;
+    for (const field of [delay, stable]) {
+      field.value = "";
+      field.removeAttribute("aria-invalid");
+    }
+    feedback(t("Загрузка…", "Loading…"));
+    dialog.showModal();
+    try {
+      const result = await rpc({op:"failback_settings"});
+      if (!dialog.open || token !== visit) return;
+      const timers = result?.timers;
+      if (!valid(timers?.failback_delay) || !valid(timers?.primary_stable) || typeof result.locked !== "boolean")
+        throw Error(t("Неверный ответ службы", "Unexpected service response"));
+      delay.value = timers.failback_delay;
+      stable.value = timers.primary_stable;
+      if (result.locked) {
+        feedback(t("Задано при запуске службы. Только чтение.", "Locked by daemon startup options. Read only."));
+        return;
+      }
+      expected = timers;
+      delay.disabled = stable.disabled = false;
+      validate();
+      delay.focus();
+      delay.select();
+    } catch (e) {
+      if (dialog.open && token === visit) feedback(e.message, true);
+    }
+  });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!dialog.open || sending || !expected) return;
+    validate();
+    if (save.disabled) return;
+    const timers = {failback_delay:read(delay), primary_stable:read(stable)};
+    sending = save.disabled = delay.disabled = stable.disabled = close.disabled = true;
+    feedback(t("Сохранение…", "Saving…"));
+    try {
+      const result = await rpc({op:"set_failback", expected, timers});
+      if (result?.timers?.failback_delay !== timers.failback_delay ||
+          result?.timers?.primary_stable !== timers.primary_stable)
+        throw Error(t("Проверьте значения заново.", "Reopen settings to check the values."));
+      if (dialog.open) {
+        feedback(t("Таймеры сохранены.", "Timers saved."));
+        restartHealth();
+      }
+    } catch (e) {
+      if (dialog.open) feedback(e.message, true);
+    } finally {
+      expected = null;
+      sending = close.disabled = false;
+      if (dialog.open) close.focus();
+    }
+  });
+}
+
+// Health belongs to the applied policy, never the editable draft. Replace only
+// these nodes on a tick: leave open history, focus and unsaved controls alone.
+const healthNodes = new Map();
+let healthReport = null, healthRequest = null, healthTimer;
+function stopHealth() {
+  clearTimeout(healthTimer);
+  healthRequest?.abort();
+  healthRequest = healthReport = null;
+}
+function restartHealth() {
+  stopHealth();
+  if (!key || !$("access").hidden || document.hidden || !state?.active?.groups?.length) return;
+  updateHealth();
+  pollHealth();
+}
+document.addEventListener("visibilitychange", restartHealth);
+async function pollHealth() {
+  const request = healthRequest = new AbortController();
+  const deadline = setTimeout(() => request.abort(), 4000);
+  request.signal.addEventListener("abort", () => clearTimeout(deadline), {once:true});
+  try {
+    const report = await rpc({op:"health"}, "/api", false, request.signal);
+    if (request !== healthRequest) return;
+    if (!["off","routes","lab"].includes(report?.mode) || !Array.isArray(report.groups)) throw Error();
+    healthReport = {mode:report.mode, groups:new Map(report.groups.map(row => [row.group, row]))};
+  } catch {
+    if (request !== healthRequest) return;
+    healthReport = {mode:"unavailable"};
+  } finally {
+    clearTimeout(deadline);
+  }
+  healthRequest = null;
+  updateHealth();
+  if (healthReport.mode !== "off") healthTimer = setTimeout(pollHealth, 5000);
+}
+function updateHealth() {
+  for (const [name, node] of healthNodes) renderHealth(node, name);
+}
+function observationLabel(row, lab) {
+  if (row.paused) return [t("Мониторинг приостановлен", "Monitoring paused")];
+  if (!row.last_checked_utc) return [t("Ожидание проверки", "Awaiting first check")];
+  if (!row.fresh) return [t("Данные устарели", "Stale data"), "warn"];
+  switch (row.observation) {
+    case "route_present": return [t("Локальный маршрут есть", "Local route present"), "route"];
+    case "no_route": return [t("Нет маршрута", "No route"), "bad"];
+    case "system": return [t("Системный выход не проверяется", "System exit not checked")];
+    case "waiting": return [t("Ожидание приложения", "Waiting for app")];
+    case "check_error": return [t("Ошибка проверки", "Check failed"), "warn"];
+  }
+  if (lab && row.state === "responding") return [t("Отклик подтверждён", "Responding"), "ok"];
+  if (lab && row.state === "unconfirmed") return [t("Доступность не подтверждена", "Reachability unconfirmed"), "warn"];
+  return [t("Состояние неизвестно", "Unknown status")];
+}
+function renderHealth(node, name) {
+  const active = state.active?.groups?.find(g => g.name === name);
+  const mode = healthReport?.mode;
+  const row = active && healthReport?.groups?.get(name);
+  const toggle = node.querySelector(".monitor-toggle");
+  toggle.hidden = mode !== "routes" || !row;
+  toggle.textContent = row?.paused ? t("Возобновить мониторинг", "Resume monitoring") :
+    t("Приостановить мониторинг", "Pause monitoring");
+  toggle.setAttribute("aria-label", toggle.textContent + ": " + name);
+  node = node.firstElementChild;
+  const snapshot = state.exits?.[name];
+  const exit = row?.exit ?? (mode === "routes" || mode === "lab" ? null : snapshot);
+  const wait = row ? row.failback : state.failback?.[name];
+  const reason = state.exit_reasons?.[name];
+  node.replaceChildren();
+  if (exit?.mode) {
+    const sameExit = exit.mode === snapshot?.mode && exit.interface === snapshot?.interface;
+    const message = [exitLabel(exit), sameExit && !wait && reason && reason !== "failback_pending" && reasonLabel(reason)];
+    if (mode !== "lab" && (!row || row.observation === "route_present"))
+      message.push(t("Связь с узлом не проверялась.", "Remote reachability not tested."));
+    node.append(el("p",message.filter(Boolean).join(" · "),exit.mode==="primary" ? "detail" : "detail outside"));
+    if (exit.mode === "backup" && wait) {
+      const delay = wait.delay_left, stable = wait.stable_left;
+      const remaining = delay || stable
+        ? t("Осталось: пауза " + delay + " с, стабильность " + stable + " с",
+            "Remaining: hold " + delay + "s, stability " + stable + "s")
+        : t("Ожидание повторной проверки маршрута", "Waiting for route recheck");
+      node.append(el("p", reasonLabel("failback_pending") + " · " + remaining, "detail outside"));
+    }
+  }
+  let label, tone;
+  if (!active) label = t("Только в черновике", "Draft only");
+  else if (!mode) label = t("Загрузка состояния…", "Loading status…");
+  else if (mode === "off") label = t("Мониторинг выключен", "Monitoring off");
+  else if (mode === "unavailable") {
+    label = t("Данные мониторинга недоступны", "Monitoring unavailable");
+    tone = "warn";
+  } else if (!row) label = t("Нет активных назначений", "No active assignments");
+  else [label, tone] = observationLabel(row, mode === "lab");
+  const box = el("div", "", "group-health");
+  box.append(el("strong", label, "health-label " + (tone || "neutral")));
+  const checked = !row?.paused && row?.last_checked_utc;
+  if (typeof checked === "string" && checked) {
+    const stamp = el("time", checked.slice(0, 19).replace("T", " ") + " UTC");
+    stamp.dateTime = checked;
+    const line = el("p", t("Последняя проверка: ", "Last check: "), "detail");
+    line.append(stamp);
+    box.append(line);
+  }
+  node.append(box);
+}
+function healthCondition(value) {
+  const labels = {
+    route_present:t("локальный маршрут есть","local route present"),
+    no_route:t("нет маршрута","no route"),
+    waiting:t("ожидание приложения","waiting for app"),
+    system:t("системный выход","system exit"),
+    check_error:t("ошибка проверки","check failed"),
+    responding:t("отклик подтверждён","responding"),
+    unconfirmed:t("доступность не подтверждена","unconfirmed")
+  };
+  return Object.hasOwn(labels,value) ? labels[value] : t("неизвестно","unknown");
+}
+function healthControls(name) {
+  const controls = el("div", "", "monitor-controls");
+  const result = el("div", "", "detail");
+  result.setAttribute("aria-live","polite");
+  const toggle = commandButton("", "", async () => {
+    const row = healthReport?.groups?.get(name);
+    if (healthReport?.mode !== "routes" || !row) return;
+    toggle.disabled = true;
+    try {
+      await rpc({op:"set_group_monitor", group:name, interface:row.interface, paused:!row.paused});
+      restartHealth();
+    } catch (error) {
+      notify(error.message, true);
+    } finally { toggle.disabled = false; }
+  });
+  toggle.className = "monitor-toggle";
+  const history = commandButton(t("Журнал доступности","Health history"),
+    t("Журнал доступности: ","Health history: ") + name, async () => {
+      if (result.childElementCount) {
+        result.replaceChildren();
+        history.setAttribute("aria-expanded","false");
+        return;
+      }
+      history.disabled = true;
+      try {
+        const entries = await rpc({op:"health_events",group:name,limit:20});
+        result.append(el("p",t("Последние 20 изменений · UTC · с запуска службы",
+          "Latest 20 changes · UTC · since daemon start")));
+        if (!entries.length) result.append(el("p",t("Нет записей","No entries")));
+        for (const e of entries) {
+          result.append(el("p", "#" + e.sequence + " · " + e.timestamp + " · " +
+            healthCondition(e.previous) + " → " + healthCondition(e.new)));
+        }
+      } catch {
+        result.replaceChildren(el("p",t("Журнал доступности недоступен","Health history unavailable")));
+      } finally {
+        history.disabled = false;
+        history.setAttribute("aria-expanded","true");
+      }
+    });
+  history.setAttribute("aria-expanded","false");
+  controls.append(toggle,history,result);
+  return controls;
+}
 function groupDiagnostics(card, name) {
   const exit = state.exits?.[name], reason = state.exit_reasons?.[name];
-  if (exit?.mode) {
-    const message = [exitLabel(exit), reason && reasonLabel(reason),
-      t("Связь с узлом не проверялась.", "Remote reachability not tested.")];
-    card.append(el("p",message.filter(Boolean).join(" · "),exit.mode==="primary" ? "detail" : "detail outside"));
-  }
+  const info = el("div");
+  info.append(el("div"),healthControls(name));
+  healthNodes.set(name, info);
+  renderHealth(info, name);
+  card.append(info);
   for (const index of state.waiting ?? []) {
     const rule = state.active?.rules?.[index];
     if (rule?.group === name) card.append(el("p", rule.name + t(": ожидает запуска или обновления cgroup", ": waiting for launch or cgroup refresh"), "detail"));
@@ -657,6 +910,7 @@ function groupChanged(group) {
      !equivalent(a.draft_direct, group.direct ?? [])));
 }
 function renderGroups() {
+  healthNodes.clear();
   const groups = state.draft.groups ?? [];
   const removed = (state.active?.groups ?? []).filter(a => !groups.some(g => g.name === a.name));
   $("groups-empty").hidden = groups.length + removed.length > 0;

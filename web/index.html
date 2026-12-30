@@ -47,7 +47,12 @@
       <p class="footnote" id="login-feedback" role="status"></p>
     </section>
     <section class="panel app-panel" aria-labelledby="groups-title">
-      <div class="panel-head"><div><p class="eyebrow" data-en="NETWORK TARGETS">СЕТЕВЫЕ ЦЕЛИ</p><h2 id="groups-title" data-en="App groups">Группы приложений</h2></div><button id="group-new" data-control disabled data-en="+ New group">+ Новая группа</button></div>
+      <div class="panel-head groups-head"><div><p class="eyebrow" data-en="NETWORK TARGETS">СЕТЕВЫЕ ЦЕЛИ</p><h2 id="groups-title" data-en="App groups">Группы приложений</h2></div>
+        <div class="actions">
+          <button id="failback-open" type="button" data-control disabled data-en="Failback timers">Таймеры возврата</button>
+          <button id="group-new" data-control disabled data-en="+ New group">+ Новая группа</button>
+        </div>
+      </div>
       <p class="annotation" data-en="Use one network profile for the whole group. Your system resolves DNS names without address overrides in the browser.">Один сетевой профиль для всей группы. Имена разрешает системный DNS, без подстановки адресов в браузере.</p>
       <p id="groups-empty" class="empty" data-en="No groups yet. Try “Amnezia + LAN” for your browser or “ZeroTier only” for work apps.">Групп пока нет. Например: «Amnezia + LAN» для браузера или «Только ZeroTier» для рабочих программ.</p>
       <div id="groups" class="group-list"></div>
@@ -113,6 +118,21 @@
     <section id="warnings" class="panel warnings" hidden><h2 data-en="Diagnostics">Диагностика</h2><ul id="warning-list"></ul></section>
     <footer><span>SplitTun {{VERSION}} / Linux</span><span data-en="local interface · do not expose it to the internet">локальный интерфейс · не публикуйте его в интернете</span></footer>
   </main>
+  <dialog id="failback-dialog" aria-labelledby="failback-title" aria-describedby="failback-note">
+    <form id="failback-form" autocomplete="off" novalidate>
+      <p class="eyebrow" data-en="ALL GROUPS WITH A BACKUP">ВСЕ ГРУППЫ С РЕЗЕРВОМ</p>
+      <h2 id="failback-title" data-en="Return to primary">Возврат на основной выход</h2>
+      <p class="annotation" id="failback-note" data-en="Both timers run in parallel. Enter 0 to disable a condition. A failed backup is never held.">Таймеры идут параллельно. Ноль отключает условие. При потере резерва таймеры не задерживают переключение.</p>
+      <label data-en="Minimum time on backup, seconds">Минимальное время на резерве, с<input id="failback-delay" type="text" inputmode="numeric" required disabled aria-describedby="failback-range"></label>
+      <label data-en="Continuous primary route stability, seconds">Непрерывная стабильность основного маршрута, с<input id="primary-stable" type="text" inputmode="numeric" required disabled aria-describedby="failback-range"></label>
+      <p id="failback-range" class="footnote" data-en="Whole seconds, 0–3600. Changes take effect at the next route check without applying the draft or enabling monitoring.">Целые числа от 0 до 3600. Изменения учитываются при следующей проверке маршрутов. Черновик не применяется, мониторинг не включается.</p>
+      <p id="failback-message" role="status" aria-live="polite"></p>
+      <div class="actions">
+        <button id="failback-save" class="primary" type="submit" disabled data-en="Save timers">Сохранить таймеры</button>
+        <button id="failback-cancel" type="button" data-en="Close">Закрыть</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="names-dialog">
     <form id="names-form">
       <p class="eyebrow" data-en="CONNECTIONS">ПОДКЛЮЧЕНИЯ</p>

@@ -32,6 +32,8 @@ fi
 install -m644 examples/rules.json "$doc/examples/"
 install -m644 debian/README.Debian LICENSE NOTICE.md "$doc/"
 install -m644 ports/INSTALL.md ports/INSTALL.ru.md "$doc/"
+install -d "$doc/docs"
+install -m644 docs/vpn.md docs/vpn.ru.md "$doc/docs/"
 gzip -9n <README.ru.md >"$doc/README.ru.md.gz"
 gzip -9n <README.md >"$doc/README.md.gz"
 gzip -9n <debian/changelog >"$doc/changelog.Debian.gz"
@@ -65,7 +67,8 @@ dpkg-deb --root-owner-group --build -Zxz -z6 "$root" "$work/$base"
 dpkg-deb -R "$work/$base" "$work/check"
 (cd "$work/check"; md5sum --check --quiet DEBIAN/md5sums)
 cmp "$binary" "$work/check/usr/bin/splittun"
-[[ $("${runner[@]}" "$work/check/usr/bin/splittun" --version) == "splittun ${version%%-*}" ]]
+upstream=${version%-*}
+[[ $("${runner[@]}" "$work/check/usr/bin/splittun" --version) == "splittun ${upstream//\~/-}" ]]
 [[ $(dpkg-deb -f "$work/$base" Package) == "$package" ]]
 if [[ $variant == cli ]]; then
     [[ ! -e $root/usr/share/applications && ! -e $root/usr/share/icons ]]
@@ -78,6 +81,6 @@ if [[ $arch != amd64 ]]; then
     bash ports/profiles.sh "$work/run"
 fi
 install -m644 "$work/$base" "$out/$base"
-tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner -czf "$out/$package-$version-ubuntu-$ubuntu-$arch.tar.gz" -C "$root/usr/bin" splittun -C "$doc" INSTALL.md INSTALL.ru.md LICENSE NOTICE.md copyright
+tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner -czf "$out/$package-$version-ubuntu-$ubuntu-$arch.tar.gz" -C "$root/usr/bin" splittun -C "$doc" INSTALL.md INSTALL.ru.md docs LICENSE NOTICE.md copyright
 (cd "$out"; sha256sum "$base" >"$base.sha256"; sha256sum -c "$base.sha256")
 source ports/provenance.sh

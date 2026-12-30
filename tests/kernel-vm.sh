@@ -39,7 +39,9 @@ printf 'hosts: files dns\n' >/etc/nsswitch.conf
 
 export SPLITTUN_SOCKET=/run/splittun.sock
 start_daemon() {
-    systemd-socket-activate -l "$SPLITTUN_SOCKET" -- "${1:-/usr/local/bin/splittun}" daemon --state /vm-splittun/state.json &
+    local -a env_args=()
+    if [[ ${2:-} == --monitor-lab ]]; then env_args=(-E SPLITTUN_QEMU_TEST); fi
+    systemd-socket-activate "${env_args[@]}" -l "$SPLITTUN_SOCKET" -- "${1:-/usr/local/bin/splittun}" daemon --state /vm-splittun/state.json "${@:2}" &
     daemon_pid=$!
     for _ in {1..60}; do [[ ! -S $SPLITTUN_SOCKET ]] || return 0; sleep .1; done
     return 1
@@ -389,13 +391,38 @@ splittun apply >/dev/null
 [[ $(fetch 198.51.100.10) == vpn ]]
 printf '%s\n' 'PASS: chosen gateway carries selected traffic only, system routes unchanged, dead gateway blocks'
 
-# A short reconnect removes the kernel routes; refresh has to notice that and restore them.
+# Observe the pre-reconciliation state without racing the daemon's timer.
+kill -STOP "$daemon_pid"
+for _ in {1..50}; do
+    if grep -Eq '^State:.*T ' "/proc/$daemon_pid/status"; then break; fi
+    sleep .05
+done
+grep -Eq '^State:.*T ' "/proc/$daemon_pid/status"
 ip link set vpn0 down
 ip link set vpn0 up
-if fetch 198.51.100.10 >/dev/null 2>&1; then echo 'FAIL: routes were expected to disappear'; exit 1; fi
+if result=$(fetch 198.51.100.10 2>/dev/null); then
+    echo "FAIL: selected destination answered via $result while reconciliation was paused"
+    exit 1
+fi
+echo 'PASS: traffic blocked before reconciliation'
+kill -CONT "$daemon_pid"
 splittun refresh >/dev/null
 [[ $(fetch 198.51.100.10) == vpn ]]
-printf '%s\n' 'PASS: routes are restored after the interface reconnects'
+echo 'PASS: explicit refresh used VPN'
+
+# Repeat with normal periodic reconciliation. No refresh and no LAN answer allowed.
+ip link set vpn0 down
+ip link set vpn0 up
+for i in {1..50}; do
+    if result=$(fetch 198.51.100.10 2>/dev/null); then
+        if [[ $result != vpn ]]; then echo "FAIL: unexpected reconnect path: $result"; exit 1; fi
+        echo "AUTO-RESTORE: $result on check $i"
+        break
+    fi
+    sleep 1
+done
+[[ $result == vpn && $(fetch 198.51.100.11) == lan ]]
+echo 'PASS: automatic reconciliation used VPN, control stayed on LAN'
 
 splittun import /vm-splittun/rules.json >/dev/null
 splittun apply >/dev/null

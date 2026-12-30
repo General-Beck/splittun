@@ -18,7 +18,7 @@ On a clean host, the cross scripts fetch Ubuntu base release indexes from https:
 a=riscv64
 bash ports/prepare.sh "$a"
 bash ports/build.sh "$a" dist cli
-pkg="dist/splittun-cli_0.12.0-1_${a}.deb"
+pkg="dist/splittun-cli_$(dpkg-parsechangelog -SVersion)_${a}.deb"
 bash ports/prepare.sh "$a" "$pkg"
 bash ports/demo.sh "$pkg"
 bash ports/prepare.sh "$a" vm
@@ -27,11 +27,11 @@ bash ports/vm.sh "$a" "$pkg"
 
 Set VM=1 to run both editions in disposable guests with ports/all.sh. They also require qemu-system-aarch64, qemu-system-riscv64, OpenSBI, kmod, cpio, gzip and zstd. Set OPENSBI to the path of generic/fw_dynamic.bin if needed. Never run guest.sh, drift.sh, tests/deb-guest.sh or tests/kernel-vm.sh on a host. Tests run in TCG without an external network adapter, host disk or shared directory. The guest uses a minimal initramfs, not a desktop session. The dpkg guest test bypasses dependency resolution only there. APT simulation with an isolated list and status database separately checks required packages.
 
-For native VM tests, pass a matching Ubuntu kernel image package and use installed matching modules. Supply the verified 0.11.0 DEB for the same edition and architecture as the final argument to each guest runner for upgrade and rollback. Repeat for both editions. Use the binary extracted from the actual candidate, not a local rebuild.
+For native VM tests, pass a matching Ubuntu kernel image package and use installed matching modules. Supply a verified previous DEB of the same edition and architecture. For rc1 check both 0.12.0-1 and 0.13.0~dev-2. Repeat for both editions. Use the binary extracted from the actual candidate, not a local rebuild.
 
 ```bash
-old=/path/to/splittun_0.11.0-1_amd64.deb
-deb=dist/splittun_0.12.0-1_amd64.deb
+old=/path/to/splittun_0.12.0-1_amd64.deb
+deb="dist/splittun_$(dpkg-parsechangelog -SVersion)_amd64.deb"
 dpkg-deb -x "$deb" target/verify-desktop
 bash tests/qemu-ubuntu.sh target/verify-desktop/usr/bin/splittun /path/to/linux-image.deb "$old"
 bash tests/deb-vm.sh "$deb" /path/to/vmlinuz "$old"

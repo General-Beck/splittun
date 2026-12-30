@@ -1,6 +1,6 @@
 [package]
 name = "splittun"
-version = "0.12.0"
+version = "0.13.0-rc1"
 license = "Apache-2.0"
 repository = "https://github.com/General-Beck/splittun"
 publish = false
@@ -11,6 +11,7 @@ description = "Linux split tunneling for apps, domains and networks"
 [features]
 default = ["desktop"]
 desktop = ["dep:ksni"]
+health-lab = []
 
 [dependencies]
 anyhow = "1"

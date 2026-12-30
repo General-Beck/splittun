@@ -2,6 +2,12 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## 0.13.0-rc1 (2026-12-30, prerelease)
+
+- [Release candidate notes](docs/releases/0.13.0-rc1.md#english): opt-in passive group monitoring, UTC observations, pause/resume and separate in-memory health history. No automatic switching on remote timeouts.
+- Configure failback timers in Web and TUI (**m → F3**) in either edition. Saving preserves active clocks without applying a draft or enabling monitoring.
+- The daemon checks bounds and rejects stale edits. Explicit daemon flags take precedence.
+
 ## 0.12.0
 
 - Show active group exits, reasons and the last change separately from the draft. Use `splittun events --limit 20 --json`, Web group history or **h** in the TUI.

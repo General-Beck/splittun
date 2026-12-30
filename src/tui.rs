@@ -13,6 +13,8 @@ use std::{
     path::Path,
 };
 
+mod monitoring;
+
 struct Restore;
 impl Drop for Restore {
     fn drop(&mut self) {
@@ -69,6 +71,7 @@ fn network_label(state: &Status, d: &Direct) -> String {
 
 enum Mode {
     List,
+    Monitoring(monitoring::Screen),
     About {
         offset: usize,
     },
@@ -176,6 +179,11 @@ impl Ui {
             out.flush()?;
             return Ok(());
         }
+        if let Mode::Monitoring(screen) = &self.mode {
+            screen.draw(out, w, h)?;
+            out.flush()?;
+            return Ok(());
+        }
         let l = |out: &mut Stdout, y, color, bright, s: &str| line(out, y, w, color, bright, s);
         l(
             out,
@@ -217,6 +225,7 @@ impl Ui {
             ),
         )?;
         match &self.mode {
+            Mode::Monitoring(_) => unreachable!(),
             Mode::List | Mode::Confirm { .. } => {
                 l(
                     out,
@@ -298,8 +307,8 @@ impl Ui {
                         Color::Grey,
                         false,
                         tr!(
-                            "  F1/? о программе  n новое  e правка  d удалить  Space вкл/выкл  [ ] порядок",
-                            "  F1/? about  n new  e edit  d delete  Space toggle  [ ] reorder"
+                            "  m мониторинг  F1/? справка  n новое  e правка  d удалить  Space ±  [ ] порядок",
+                            "  m monitor  F1/? about  n new  e edit  d delete  Space toggle  [ ] reorder"
                         ),
                     )?;
                     l(
@@ -867,9 +876,19 @@ impl Ui {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return Ok(false);
         }
+        if let Mode::Monitoring(screen) = &mut self.mode {
+            if screen.handle_back(key.code) {
+                self.mode = Mode::List;
+            } else {
+                screen.key(key.code);
+            }
+            return Ok(true);
+        }
         let mut draft = self.state.state.draft.clone();
         match &mut self.mode {
+            Mode::Monitoring(_) => unreachable!(),
             Mode::List => match key.code {
+                KeyCode::Char('m') => self.mode = Mode::Monitoring(monitoring::Screen::new()),
                 KeyCode::F(1) | KeyCode::Char('?') => self.mode = Mode::About { offset: 0 },
                 KeyCode::Esc | KeyCode::Char('q') => return Ok(false),
                 KeyCode::Up => self.row = self.row.saturating_sub(1),
@@ -1598,8 +1617,15 @@ pub fn run(socket: &Path) -> Result<()> {
     let _restore = Restore;
     let mut out = io::stdout();
     execute!(out, EnterAlternateScreen, Hide)?;
+    // Keep at most one in-flight read, even across rapid close/reopen cycles.
+    let mut reader = None;
     loop {
         ui.draw(&mut out)?;
+        if let Mode::Monitoring(screen) = &mut ui.mode
+            && !screen.wait_for_event(socket, &mut reader)?
+        {
+            continue;
+        }
         if let Event::Key(key) = event::read()?
             && key.kind != KeyEventKind::Release
         {
@@ -1618,6 +1644,7 @@ mod tests {
 
     fn test_status() -> Status {
         Status {
+            failback: Default::default(),
             exits: Default::default(),
             exit_reasons: Default::default(),
             waiting: vec![],

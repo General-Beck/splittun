@@ -10,18 +10,22 @@ printf 'SYS_GID_MIN 100\nSYS_GID_MAX 999\n' >/etc/login.defs
 pkg=/vm-splittun/package.deb
 package=$(dpkg-deb -f "$pkg" Package)
 version=$(dpkg-deb -f "$pkg" Version)
+rust_version() {
+    local v=${1%-*}
+    printf '%s' "${v//\~/-}"
+}
 [[ $package == splittun || $package == splittun-cli ]]
 # The initramfs contains tools but no distribution package database.
 # APT dependency resolution is checked separately on the Ubuntu host.
 if [[ -s /vm-splittun/previous.deb ]]; then
     dpkg --force-depends -i /vm-splittun/previous.deb
     previous=$(dpkg-deb -f /vm-splittun/previous.deb Version)
-    [[ $(splittun --version) == "splittun ${previous%%-*}" ]]
+    [[ $(splittun --version) == "splittun $(rust_version "$previous")" ]]
     mkdir -p /var/lib/splittun
     saved='{"revision":17,"draft":{"rules":[]},"active":null}'
     printf '%s\n' "$saved" >/var/lib/splittun/state.json
     dpkg --force-depends -i "$pkg"
-    [[ $(splittun --version) == "splittun ${version%%-*}" ]]
+    [[ $(splittun --version) == "splittun $(rust_version "$version")" ]]
     [[ $(cat /var/lib/splittun/state.json) == "$saved" ]]
     [[ $(grep -c '^splittun:' /etc/group) == 1 ]]
     echo "PASS: upgrade $previous to $version preserves previous state and group"
@@ -30,7 +34,7 @@ if [[ -s /vm-splittun/previous.deb ]]; then
     state=/var/lib/splittun/state.json
     [[ $(dpkg-deb -f /vm-splittun/previous.deb Package) == "$package" ]]
     check_offline() {
-        [[ $(splittun --version) == "splittun ${1%%-*}" ]]
+        [[ $(splittun --version) == "splittun $(rust_version "$1")" ]]
         [[ ! -S /run/splittun.sock && ! -L /etc/systemd/system/sockets.target.wants/splittun.socket ]]
         [[ ! -L /etc/systemd/system/multi-user.target.wants/splittun.service ]]
         [[ $(grep -c '^splittun:' /etc/group) == 1 ]]
@@ -56,7 +60,7 @@ if [[ -s /vm-splittun/previous.deb ]]; then
 fi
 dpkg --force-depends -i "$pkg"
 getent group splittun
-[[ $(/usr/bin/splittun --version) == "splittun ${version%%-*}" ]]
+[[ $(/usr/bin/splittun --version) == "splittun $(rust_version "$version")" ]]
 [[ -x /usr/sbin/splittun-setup && ! -e /usr/local/bin/splittun ]]
 grep -Fxq 'ExecStart=/usr/bin/splittun daemon' /usr/lib/systemd/system/splittun.service
 if [[ $package == splittun-cli ]]; then

@@ -116,6 +116,16 @@ Use real names. `group-save` replaces the direct network list; include every net
 
 In the TUI press **g**, use the left/right arrows to select a candidate backup and press **p** for groups. On an existing group, **b** assigns that backup, **x** chooses blocking and uppercase **S** permits system routes. These keys only edit the draft.
 
+### How do I prevent frequent switches back to the primary?
+
+Since 0.13.0-rc1, open **App groups → Failback timers** in Web and choose **Save timers**. In the TUI press **m → F3** (or **m → f**), type the first number, press **Tab** and type the second. Press **Enter** to review and **Enter** again to save. **Esc** cancels before confirmation.
+
+For example, **30 and 15** keep each group on its explicit, usable backup for at least 30 seconds and require a stable primary route for 15 seconds before returning. The timers overlap. Use whole seconds from 0 to 3600. Zero disables that condition; both default to zero.
+
+The settings are global but each group has its own clocks. Changes persist separately from the draft and take effect at the next route check without restarting the daemon. Monitoring need not be enabled. Explicitly passing either `--failback-delay` or `--primary-stable` locks both fields.
+
+Losing the backup never waits for these timers. This option does not authorize system routing or enable remote probes. During a hold, `splittun connections` shows both remaining times. See the [systemd example, limits and VM test](docs/vpn.md#primary-route-stabilization).
+
 ### Which way will my app go?
 
 Use `splittun connections` or refresh the Web view for the installed exit. For a running managed app, use **Networks → Check an active route** or run:
@@ -126,6 +136,29 @@ splittun route firefox.desktop 192.0.2.8
 ```
 
 Replace the example IP with the actual remote destination. The lookup uses ordered rules, the app cgroup and the active routing mark. It reports the policy decision, kernel interface, gateway and table when available. It is not a packet capture or a reachability test. The query does not change routes.
+
+### When was a group checked?
+
+Run `splittun tui` and press **m** on the main screen. The group monitor shows active assignments, the selected exit, status and last check time in UTC. If monitoring is off, this view says so without enabling it. Monitoring is always off in demo mode.
+
+The TUI reads the daemon report every five seconds while this screen is open. Use **↑/↓** to select a group, **PgUp/PgDn** to move eight positions, or **Home/End** for the first and last groups. Press **r** to read the report again or **Esc**, **m** or **q** to return to the rules and stop polling. Selection follows the group across reordering. This view neither applies drafts nor sends network probes.
+
+Open **App groups** in Web. Each card shows the active assignment's status and **Last check** (the daemon's date and time in UTC). A pending check has no timestamp. If data goes stale, the card keeps the time but no longer presents the old result as current.
+
+With [route monitoring](docs/vpn.md) enabled, the visible tab reads the same report as `splittun health` every five seconds. This does not trigger checks or change routes. “Local route present” does not mean a remote server responded. Monitoring is off by default.
+
+### How do I view health history or pause one group?
+
+In the TUI press **m**, select a group and press **h** for its health history. Press **F2** to pause or resume monitoring, then **Enter** to confirm or **Esc** to cancel. In Web use **Health history** and **Pause monitoring** on the group card.
+
+```bash
+splittun health-events --group Full --limit 10
+splittun health-events --before 42 --json
+splittun group-monitor Full off
+splittun group-monitor Full on
+```
+
+Replace `Full` with an active group name. Pausing observations does not stop a tunnel, apply a draft or change rules. The resume command only works when the daemon already runs with `--monitor-routes`. See [retention, preferences and downgrade notes](docs/vpn.md#health-history-and-pause).
 
 ### Why did a group switch?
 
@@ -144,7 +177,9 @@ The daemon keeps 100 committed exit changes across all groups in memory. The fir
 
 ## Choose an edition
 
-Download [SplitTun 0.12.0](https://github.com/General-Beck/splittun/releases/tag/v0.12.0) or [build from source](PORTS.md). See the [release notes](docs/releases/0.12.0.md#english) for exit history, SSTP compatibility and upgrade instructions.
+**Stable:** [SplitTun 0.12.0](https://github.com/General-Beck/splittun/releases/tag/v0.12.0). The quick start below uses this version. See the [stable release notes](docs/releases/0.12.0.md#english) or [build from source](PORTS.md).
+
+**Prerelease:** [SplitTun 0.13.0-rc1](https://github.com/General-Beck/splittun/releases/tag/v0.13.0-rc1). For group monitoring and failback timers, follow the [rc1 installation and rollback notes](docs/releases/0.13.0-rc1.md#english) instead.
 
 | Install one package | Interfaces | Use case |
 |---|---|---|

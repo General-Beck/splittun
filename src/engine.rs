@@ -18,6 +18,7 @@ use std::{
     time::Duration,
 };
 
+pub mod failback;
 const IP: &str = "/usr/bin/ip";
 const NFT: &str = "/usr/sbin/nft";
 const TABLE: &str = "splittun_managed";
@@ -416,6 +417,17 @@ impl Snapshot {
     fn exit(&self, c: &Config, g: &Group) -> Exit {
         self.decision(c, g).0
     }
+    fn guarded(&self, c: &Config, g: &Group, hold: bool) -> (Exit, ExitReason) {
+        let decision = self.decision(c, g);
+        if hold
+            && matches!(decision.0, Exit::Primary(_))
+            && let Fallback::Backup(dev) = &g.fallback
+            && self.usable(c, dev, true).is_ok()
+        {
+            return (Exit::Backup(dev.clone()), ExitReason::FailbackPending);
+        }
+        decision
+    }
     /// Attached subnets and private networks behind a router, without tunnel exclusions.
     pub fn networks(&self) -> Vec<Direct> {
         let mut out = Vec::new();
@@ -781,6 +793,7 @@ pub fn plan(
     cache: &mut DnsCache,
     previous: &mut NetworkCache,
     require_new_dns: bool,
+    holds: &BTreeSet<String>,
 ) -> Result<Plan> {
     let mut out = Plan {
         xfrm: Default::default(),
@@ -855,9 +868,15 @@ pub fn plan(
         {
             continue;
         }
-        let (exit, reason) = snap.decision(config, g);
+        let (exit, reason) = snap.guarded(config, g, holds.contains(&g.name));
         out.reasons.insert(g.name.clone(), reason);
-        if !matches!(exit, Exit::Primary(_)) {
+        if reason == ExitReason::FailbackPending {
+            out.warnings.push(Diagnostic::new(||tfmt!(
+                "Группа {}: основной маршрут восстановлен. До окончания стабилизации остаётся {}.",
+                "Group {}: primary route restored. Keeping {} until failback conditions are met.",
+                g.name,exit.label()
+            )));
+        } else if !matches!(exit, Exit::Primary(_)) {
             out.warnings.push(Diagnostic::new(|| {
                 tfmt!(
                     "Группа {}: основной выход {} недоступен. Решение: {}.",
@@ -976,11 +995,29 @@ pub fn plan(
 }
 
 impl Plan {
+    pub fn needs_update(&self, c: &Config, snap: &Snapshot, holds: &BTreeSet<String>) -> bool {
+        c.groups.iter().any(|g| {
+            let Some(current) = self.exits.get(&g.name) else {
+                return false;
+            };
+            let (target, reason) = snap.guarded(c, g, holds.contains(&g.name));
+            *current != target
+                || (self.reasons.get(&g.name) == Some(&ExitReason::FailbackPending))
+                    != (reason == ExitReason::FailbackPending)
+        })
+    }
     pub fn exit_changed(&self, c: &Config, snap: &Snapshot) -> bool {
         c.groups.iter().any(|g| {
-            self.exits
-                .get(&g.name)
-                .is_some_and(|e| *e != snap.exit(c, g))
+            self.exits.get(&g.name).is_some_and(|e| {
+                // Health checks validate the installed path, not a hypothetical
+                // immediate switch back to a recovering primary.
+                let held = self.reasons.get(&g.name) == Some(&ExitReason::FailbackPending);
+                *e != if held {
+                    snap.guarded(c, g, true).0
+                } else {
+                    snap.exit(c, g)
+                }
+            })
         })
     }
     pub fn same_rules(&self, other: &Self) -> bool {
@@ -1632,6 +1669,7 @@ mod tests {
                 &mut DnsCache::new(),
                 &mut NetworkCache::new(),
                 true,
+                &BTreeSet::new(),
             )
             .unwrap()
         };
@@ -1723,6 +1761,7 @@ mod tests {
             &mut DnsCache::new(),
             &mut NetworkCache::new(),
             true,
+            &BTreeSet::new(),
         )
         .unwrap();
         let order: Vec<_> = p.paths.iter().map(|(_, dev)| dev.as_str()).collect();

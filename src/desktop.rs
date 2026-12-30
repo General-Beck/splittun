@@ -1711,6 +1711,7 @@ mod tests {
             });
         }
         let mut state = Status {
+            failback: Default::default(),
             exits: Default::default(),
             exit_reasons: Default::default(),
             waiting: vec![],
