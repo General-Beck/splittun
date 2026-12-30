@@ -1,0 +1,27 @@
+[package]
+name = "splittun-win"
+version = "0.13.0-win.preview.1"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+publish = false
+description = "SplitTun for Windows 11 x64: temporary network routes and application guards"
+
+[dependencies]
+anyhow = "1"
+ipnet = { version = "2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation", "Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_Security", "Win32_System_Rpc", "Win32_System_Console",
+    "Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"
+] }
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1

@@ -1,0 +1,35 @@
+name: SplitTun Windows preview (read-only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build and test on Windows x64
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          if ($LASTEXITCODE) { throw 'toolchain' }
+          rustup default stable
+          if ($LASTEXITCODE) { throw 'default toolchain' }
+          ./build.ps1
+      - name: Offline example and read-only enumeration
+        run: |
+          $binary = './target/x86_64-pc-windows-msvc/release/splittun-win.exe'
+          & $binary --version
+          if ($LASTEXITCODE) { throw 'version' }
+          & $binary --lang en check example.json
+          if ($LASTEXITCODE) { throw 'example' }
+          $list = & $binary list --json
+          if ($LASTEXITCODE) { throw 'adapters' }
+          if (($list -join "`n").Trim() -notmatch '^\[') { throw 'invalid output' }
+          $list -join "`n" | ConvertFrom-Json | Out-Null
