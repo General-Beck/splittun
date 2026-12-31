@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "adapter": "00000000-0000-0000-0000-000000000000",
+  "apps": ["C:\\SplitTunLab\\splittun-lab-client.exe"],
+  "networks": [],
+  "gateway": null
+}

@@ -1,0 +1,46 @@
+name: SplitTun WFP lab (no driver loading)
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'windows/wfp/**'
+      - 'windows/src/**'
+      - 'windows/Cargo.*'
+      - '.github/workflows/wfp-lab.yml'
+permissions:
+  contents: read
+jobs:
+  driver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build against pinned SDK and WDK, test the callback offline
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang llvm lld unzip gcc libasan8 libubsan1
+          bash windows/wfp/prepare.sh
+          bash windows/wfp/cross-build.sh
+          bash windows/wfp/verify.sh
+  controller:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Controller and client, format and offline tests only
+        shell: pwsh
+        working-directory: windows
+        run: |
+          cargo fmt --check
+          if ($LASTEXITCODE) { throw 'format' }
+          cargo clippy --locked --features wfp-lab --all-targets -- -D warnings
+          if ($LASTEXITCODE) { throw 'lint' }
+          cargo test --locked --features wfp-lab
+          if ($LASTEXITCODE) { throw 'test' }
+          cargo run --locked --features wfp-lab --bin splittun-win -- lab-check wfp/lab.json
+          if ($LASTEXITCODE) { throw 'profile' }

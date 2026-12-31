@@ -15,6 +15,8 @@ mod policy;
 #[cfg(windows)]
 mod routing;
 mod web;
+#[cfg(feature = "wfp-lab")]
+mod wfp_lab;
 use anyhow::{Result, bail, ensure};
 use policy::*;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -88,6 +90,30 @@ fn help() {
     println!("SplitTun {VERSION} | Windows 11 x64 | {}", i18n::language());
     println!("splittun-win.exe [--lang ru|en] <command>");
     for (name, hint) in [
+        #[cfg(feature = "wfp-lab")]
+        (
+            "lab-check FILE",
+            tr!(
+                "Проверка тестового профиля без WFP",
+                "Offline lab profile validation"
+            ),
+        ),
+        #[cfg(feature = "wfp-lab")]
+        (
+            "lab-preview FILE",
+            tr!(
+                "Проверка адреса стенда без изменений",
+                "Read-only lab adapter preflight"
+            ),
+        ),
+        #[cfg(feature = "wfp-lab")]
+        (
+            "lab-bind FILE",
+            tr!(
+                "Только изолированная VM: временные фильтры",
+                "Isolated VM only: temporary filters"
+            ),
+        ),
         (
             "diagnose FILE IPv4",
             tr!(
@@ -166,6 +192,15 @@ fn help() {
 
 fn run(args: &[String]) -> Result<()> {
     match args {
+        #[cfg(feature = "wfp-lab")]
+        [s, file] if s == "lab-check" => {
+            wfp_lab::validate(&read_plan(file.as_ref())?)?;
+            println!("LAB FORMAT OK: TCP + UDP, test client only, no network changes");
+        }
+        #[cfg(all(windows, feature = "wfp-lab"))]
+        [s, file] if s == "lab-preview" || s == "lab-bind" => {
+            native::bind_lab::run(&read_plan(file.as_ref())?, s == "lab-bind")?
+        }
         [s] if matches!(s.as_str(), "--help" | "help" | "-h") => help(),
         [s] if matches!(s.as_str(), "--version" | "-V") => {
             println!("SplitTun {VERSION} (Windows 11 x64)")

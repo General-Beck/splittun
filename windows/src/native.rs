@@ -1,4 +1,6 @@
 //! Windows-only IP Helper and WFP bindings. No shell, driver, or permanent filters.
+#[cfg(feature = "wfp-lab")]
+pub mod bind_lab;
 use crate::policy::*;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
