@@ -179,6 +179,79 @@ pub fn preflight(p: &Plan) -> Result<Adapter> {
     Ok(a)
 }
 
+/// Query the routing table only. No socket creation, DNS, route, or WFP edits.
+fn lookup(ip: Ipv4Addr, selected: Option<&Adapter>) -> Result<serde_json::Value> {
+    let mut row = MIB_IPFORWARD_ROW2::default();
+    let mut source = SOCKADDR_INET::default();
+    let luid = selected.map(|a| NET_LUID_LH { Value: a.luid });
+    unsafe {
+        ok(
+            GetBestRoute2(
+                luid.as_ref().map_or(null(), std::ptr::from_ref),
+                0,
+                null(),
+                &addr(ip),
+                0,
+                &mut row,
+                &mut source,
+            ),
+            "GetBestRoute2",
+        )?;
+        let id = row.InterfaceLuid.Value;
+        ensure!(
+            selected.is_none_or(|a| a.luid == id && a.index == row.InterfaceIndex),
+            "Adapter changed during lookup"
+        );
+        let src = ipv4(&source)?;
+        ensure!(!src.is_unspecified(), "No IPv4 source");
+        Ok(serde_json::json!({
+            "interface_index":row.InterfaceIndex,"luid":id.to_string(),"source":src,
+            "prefix":format!("{}/{}",ipv4(&row.DestinationPrefix.Prefix)?,row.DestinationPrefix.PrefixLength),
+            "next_hop":ipv4(&row.NextHop)?,"route_metric":row.Metric
+        }))
+    }
+}
+pub fn diagnose(plan: &Plan, ip: Ipv4Addr) -> Result<()> {
+    ensure!(
+        !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast() && !ip.is_broadcast(),
+        "Expected a remote unicast IPv4 address"
+    );
+    let adapter = preflight(plan)?;
+    let mut identities = 0;
+    for path in plan
+        .apps
+        .iter()
+        .chain(plan.services.iter().map(|s| &s.path))
+    {
+        let mut raw = null_mut();
+        unsafe {
+            ok(
+                FwpmGetAppIdFromFileName0(wide(path).as_ptr(), &mut raw),
+                "FwpmGetAppIdFromFileName0",
+            )?;
+            ensure!(!raw.is_null(), "Missing WFP App ID");
+            let blob = Blob(raw);
+            ensure!(
+                (*blob.0).size > 0 && !(*blob.0).data.is_null(),
+                "Empty WFP App ID"
+            );
+        }
+        identities += 1;
+    }
+    let normal = lookup(ip, None).unwrap_or_else(|e| serde_json::json!({"error":e.to_string()}));
+    let chosen = lookup(ip, Some(&adapter))?;
+    ensure!(adapter == preflight(plan)?, "Adapter changed");
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "destination":ip,"adapter":adapter.name,"guid":adapter.guid,
+            "app_ids_checked":identities,"own_process_services":plan.services.len(),
+            "system_route":normal,"selected_route":chosen,"network_changes":false,
+            "reachability_tested":false,"transparent_redirection":false
+        }))?
+    );
+    Ok(())
+}
 struct Blob(*mut FWP_BYTE_BLOB);
 impl Drop for Blob {
     fn drop(&mut self) {

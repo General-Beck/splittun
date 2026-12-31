@@ -245,6 +245,11 @@ fn choice(s: &str) -> Result<()> {
         }
         "5" => crate::run(&["demo".to_owned()]),
         "6" => crate::web::serve(),
+        "8" => {
+            let file = input("JSON >")?;
+            let ip = input("IPv4 >")?;
+            crate::native::diagnose(&read_plan(file.trim_matches('"').as_ref())?, ip.parse()?)
+        }
         "7" => {
             let file = input("JSON >")?;
             crate::routing::start(read_plan(file.trim_matches('"').as_ref())?)
@@ -260,8 +265,8 @@ pub fn menu() -> Result<()> {
             println!(
                 "{}",
                 tr!(
-                    "  1   Сетевые адаптеры\n  2   Создать профиль\n  3   Проверить и просмотреть профиль\n  4   Начать временный сеанс (администратор)\n  5   Пример без сети\n  6   Web-интерфейс (локальный)\n  7   Маршрут HTTPS для приложений и служб\n  L   English\n  0   Выход",
-                    "  1   Network adapters\n  2   Create profile\n  3   Check and preview profile\n  4   Start temporary session (administrator)\n  5   Offline example\n  6   Local Web interface\n  7   HTTPS route for apps and services\n  L   Русский\n  0   Exit"
+                    "  1   Сетевые адаптеры\n  2   Создать профиль\n  3   Проверить и просмотреть профиль\n  4   Начать временный сеанс (администратор)\n  5   Пример без сети\n  6   Web-интерфейс (локальный)\n  7   Маршрут HTTPS для приложений и служб\n  8   Проверить маршрут IPv4 без отправки пакетов\n  L   English\n  0   Выход",
+                    "  1   Network adapters\n  2   Create profile\n  3   Check and preview profile\n  4   Start temporary session (administrator)\n  5   Offline example\n  6   Local Web interface\n  7   HTTPS route for apps and services\n  8   Inspect IPv4 route without sending packets\n  L   Русский\n  0   Exit"
                 )
             );
             input("\n  >")

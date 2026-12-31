@@ -11,6 +11,7 @@ mod login;
 mod model;
 mod monitor;
 mod service;
+mod targets;
 #[cfg(feature = "desktop")]
 mod tray;
 mod tui;
@@ -189,6 +190,12 @@ enum CliCommand {
     },
     #[command(about = tr!("Запустить приложение из списка; если оно открыто без SplitTun, дождаться закрытия", "Launch an app, waiting for any existing unmanaged instance to close"))]
     AppRun { id: String },
+    #[command(about=tr!("Запустить файл через его активное правило", "Launch a file through its active path rule"))]
+    RunPath {
+        path: String,
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
     #[command(about = tr!("Показать возможные шлюзы интерфейса, например ZeroTier", "List possible gateways for an interface such as ZeroTier"))]
     Gateways { interface: String },
     #[command(about = tr!("Выбрать в черновике шлюз IPv4 для интерфейса (none — системные маршруты)", "Set the IPv4 gateway in the draft (none restores system routes)"))]
@@ -418,7 +425,31 @@ fn main() -> Result<()> {
             None => Ok(service::status(socket)?.state.revision),
         }
     };
-    match cli.command {
+    let command = match cli.command {
+        CliCommand::RunPath { path, args } => {
+            let (exe, name) = targets::executable(&path)?;
+            let state = service::status(socket)?;
+            let group = targets::slice(&name);
+            ensure!(
+                state.mode == "live"
+                    && state.state.active.is_some_and(|c| c
+                        .rules
+                        .iter()
+                        .any(|r| r.enabled && r.kind == Kind::App && r.value == group)),
+                tr!(
+                    "Нет активного правила для этого пути",
+                    "No active rule for this path"
+                )
+            );
+            CliCommand::Run {
+                name,
+                argv: std::iter::once(exe).chain(args).collect(),
+            }
+        }
+        c => c,
+    };
+    match command {
+        CliCommand::RunPath { .. } => unreachable!(),
         CliCommand::ConnectionName { interface, name } => edit_groups(socket, |draft| {
             if let Some(name) = name {
                 draft.connections.insert(interface, name);

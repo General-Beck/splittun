@@ -1,0 +1,25 @@
+name: SplitTun macOS preview
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['macos/**', 'shared/**', '.github/workflows/macos-preview.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build arm64 application and verify package without installing
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          rustup toolchain install stable --profile default
+          rustup default stable
+          bash macos/extension/check.sh
+          bash macos/build.sh
+          pkgutil --expand-full macos/out/SplitTun-AppleSilicon.pkg "$RUNNER_TEMP/expanded"
+          cmp macos/out/SplitTun.app/Contents/MacOS/SplitTun "$(find "$RUNNER_TEMP/expanded" -path '*/Contents/MacOS/SplitTun' -print -quit)"

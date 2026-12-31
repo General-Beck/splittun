@@ -1,7 +1,18 @@
 import SwiftUI
 import AppKit
+import Security
 import UniformTypeIdentifiers
 
+func signingID(_ path:String) -> String? {
+    var code: SecStaticCode?
+    let flags=SecCSFlags(rawValue:0)
+    guard SecStaticCodeCreateWithPath(URL(fileURLWithPath:path) as CFURL,flags,&code)==errSecSuccess,let code else{return nil}
+    var details:CFDictionary?
+    guard SecCodeCopySigningInformation(code,SecCSFlags(rawValue:kSecCSSigningInformation),&details)==errSecSuccess,
+        let info=details as? [String:Any],let identifier=info[kSecCodeInfoIdentifier as String] as? String,
+        !identifier.isEmpty else{return nil}
+    return identifier
+}
 struct Profile: Codable, Equatable {
     var schema = 1
     var adapter = ""
@@ -88,6 +99,30 @@ struct MainView: View {
             profile=v;path="";message=""
         }catch{message=error.localizedDescription}
     }
+    func exportLab(){
+        let index=if_nametoindex(profile.adapter)
+        guard profile.valid, index>0, available.contains(profile.adapter) else {
+            message=t("Проверьте интерфейс","Check the interface");return
+        }
+        var targets=[String:String]()
+        for path in profile.targets {
+            guard executable(URL(fileURLWithPath:path)) == path,let identifier=signingID(path) else{
+                message=t("Проверьте путь и идентификатор подписи: ","Check path and signing identifier: ")+path
+                return
+            }
+            targets[path]=identifier
+        }
+        let panel=NSSavePanel()
+        panel.allowedContentTypes=[.json];panel.nameFieldStringValue="splittun-lab.json"
+        panel.message=t("Только для стенда 198.51.100.0/24. Содержит локальные пути. Расширение не включается.","Lab subnet 198.51.100.0/24 only. Contains local paths. No extension activation.")
+        guard panel.runModal() == .OK,let url=panel.url else{return}
+        do {
+            let config:[String:Any]=["adapter":profile.adapter,"index":index,"targets":targets]
+            let data=try JSONSerialization.data(withJSONObject:config,options:[.prettyPrinted,.sortedKeys])
+            try data.write(to:url,options:.atomic)
+            message=t("Экспорт завершён. Сеть не изменена.","Export complete. No network changes.")
+        } catch { message=error.localizedDescription }
+    }
     func start(){
         guard profile.valid,interfaces().contains(profile.adapter),
               profile.targets.allSatisfy({executable(URL(fileURLWithPath:$0)) == $0}) else {
@@ -102,11 +137,12 @@ struct MainView: View {
             HStack {
                 Image(systemName:"arrow.triangle.branch").font(.title).foregroundStyle(.blue)
                 Text("SplitTun").font(.title.bold())
-                Text("macOS · Preview 1").foregroundStyle(.secondary)
+                Text("macOS · Preview 2").foregroundStyle(.secondary)
                 Spacer()
                 Button(en ? "RU" : "EN"){en.toggle()}
                 Button(t("Открыть JSON","Open JSON"),action:load).disabled(live)
                 Button(t("Сохранить JSON","Save JSON"),action:save).disabled(!profile.valid)
+                Button(t("Экспорт для стенда","Lab export"),action:exportLab).disabled(!profile.valid || live)
             }
             Divider()
             VStack(alignment:.leading,spacing:12){
@@ -190,7 +226,8 @@ class Delegate:NSObject,NSApplicationDelegate{
         if CommandLine.arguments.contains("--self-check"){
             let p=Profile(adapter:"utun2",apps:["/Applications/Client.app/Contents/MacOS/Client"],services:["/opt/Служба"])
             guard p.valid,let b=try? JSONEncoder().encode(p),(try? JSONDecoder().decode(Profile.self,from:b))==p, !Profile().valid else{exit(1)}
-            print("SplitTun macOS offline profile self-check OK");exit(0)
+            guard let own=Bundle.main.executableURL, signingID(own.path) != nil else {exit(2)}
+            print("SplitTun macOS profile and signing identifier self-check OK");exit(0)
         }
     }
     var body:some Scene{Window("SplitTun", id:"main"){MainView()}.defaultSize(width:830,height:640)}

@@ -60,6 +60,10 @@
     <section class="panel app-panel" aria-labelledby="apps-title">
       <div class="panel-head"><div><p class="eyebrow" data-en="DESKTOP APPS">ПРИЛОЖЕНИЯ РАБОЧЕГО СТОЛА</p><h2 id="apps-title" data-en="Choose apps">Выберите приложения</h2></div><span class="pill subtle" id="apps-count" data-en="0 selected">0 выбрано</span></div>
       <p class="annotation" data-en="Click “Networks” next to an app. For multiple apps, check them in the table, choose a profile and click “Assign”.">Нажмите «Сети» у приложения. Для нескольких программ отметьте их в таблице, выберите профиль и нажмите «Назначить».</p>
+      <div class="actions" id="local-target-actions">
+        <button id="local-target-open" aria-haspopup="dialog" data-en="Add by path or service">Добавить по пути или службе</button>
+        <span class="footnote" data-en="Local draft only">Только локальный черновик</span>
+      </div>
       <div class="app-toolbar">
         <label class="app-control" data-en="Search">Поиск<input id="apps-search" type="search" placeholder="Имя или идентификатор приложения" autocomplete="off"></label>
         <label class="app-control" data-en="Group or primary interface">Группа или основной выход<select id="apps-target"><option value="" data-en="Choose a target">Выберите цель</option></select></label>
@@ -157,6 +161,30 @@
       </dl>
       <div class="actions"><code>splittun --help</code><button class="primary" id="about-close" autofocus data-en="Close">Закрыть</button></div>
     </div>
+  </dialog>
+  <dialog id="local-target" aria-labelledby="local-target-title">
+    <form id="local-target-form">
+      <p class="eyebrow" data-en="LOCAL TARGET">ЛОКАЛЬНАЯ ЦЕЛЬ</p>
+      <h2 id="local-target-title" data-en="Application or service">Приложение или служба</h2>
+      <label data-en="Type">Тип<select id="local-scope">
+        <option value="file" data-en="Executable file">Исполняемый файл</option>
+        <option value="system" data-en="System service">Системная служба</option>
+        <option value="user" data-en="User service">Служба пользователя</option>
+      </select></label>
+      <label id="local-file-row" data-en="Absolute path">Абсолютный путь<input id="local-file" required maxlength="4095" placeholder="/opt/Example/bin/client" spellcheck="false" autocomplete="off"></label>
+      <div id="local-unit-row" hidden>
+        <label data-en="Running service">Запущенная служба<select id="local-unit" required disabled></select></label>
+        <button type="button" id="local-reload" data-en="Refresh services">Обновить службы</button>
+        <p class="footnote" id="local-group"></p>
+      </div>
+      <label data-en="Outgoing interface">Интерфейс выхода<select id="local-dev" required></select></label>
+      <p class="annotation" id="local-tip"></p>
+      <p id="local-error" class="error" role="alert"></p>
+      <div class="actions">
+        <button type="submit" id="local-save" class="primary" data-en="Add to draft">Добавить в черновик</button>
+        <button type="button" id="local-close" data-en="Cancel">Отмена</button>
+      </div>
+    </form>
   </dialog>
   <dialog id="editor">
     <form id="rule-form">

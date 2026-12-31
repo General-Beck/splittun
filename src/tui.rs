@@ -71,6 +71,13 @@ fn network_label(state: &Status, d: &Direct) -> String {
 
 enum Mode {
     List,
+    Target {
+        scope: crate::targets::Scope,
+        entries: Vec<crate::targets::Unit>,
+        text: String,
+        row: usize,
+        dev: usize,
+    },
     Monitoring(monitoring::Screen),
     About {
         offset: usize,
@@ -226,6 +233,98 @@ impl Ui {
         )?;
         match &self.mode {
             Mode::Monitoring(_) => unreachable!(),
+            Mode::Target {
+                scope,
+                entries,
+                text,
+                row,
+                dev,
+            } => {
+                use crate::targets::Scope;
+                let heading = match scope {
+                    Scope::File => tr!("Исполняемый файл", "Executable file"),
+                    Scope::System => tr!("Системные службы", "System services"),
+                    Scope::User => tr!("Службы пользователя", "User services"),
+                };
+                l(out, 3, Color::Cyan, true, &format!("  {heading}  ·  Tab"))?;
+                let name = self
+                    .state
+                    .interfaces
+                    .iter()
+                    .filter(|i| i.up && i.name != "lo")
+                    .nth(*dev)
+                    .map(|i| self.state.state.draft.label(&i.name))
+                    .unwrap_or_else(|| {
+                        tr!("Нет активных интерфейсов", "No active interfaces").into()
+                    });
+                l(out, 4, Color::White, true, &format!("  ← {name} →"))?;
+                if *scope == Scope::File {
+                    l(
+                        out,
+                        5,
+                        Color::Grey,
+                        false,
+                        tr!(
+                            "  Полный путь, например /opt/client",
+                            "  Absolute path, e.g. /opt/client"
+                        ),
+                    )?;
+                    let skip = text.chars().count().saturating_sub(w.saturating_sub(5));
+                    l(
+                        out,
+                        6,
+                        Color::White,
+                        true,
+                        &format!("  {}▏", text.chars().skip(skip).collect::<String>()),
+                    )?;
+                } else {
+                    let visible = h.saturating_sub(9).max(1);
+                    let first = (row + 1).saturating_sub(visible);
+                    if entries.is_empty() {
+                        l(
+                            out,
+                            5,
+                            Color::Grey,
+                            false,
+                            tr!("  Нет подходящих служб", "  No eligible services"),
+                        )?;
+                    }
+                    for (n, u) in entries.iter().enumerate().skip(first).take(visible) {
+                        l(
+                            out,
+                            5 + n - first,
+                            if n == *row { Color::Cyan } else { Color::White },
+                            n == *row,
+                            &format!(
+                                "{} {}  {}",
+                                if n == *row { "›" } else { " " },
+                                u.name,
+                                u.group
+                            ),
+                        )?;
+                    }
+                }
+                l(
+                    out,
+                    h - 4,
+                    Color::Grey,
+                    false,
+                    tr!(
+                        "  Tab тип  ↑↓ служба  ←→ выход  F5 обновить",
+                        "  Tab type  ↑↓ service  ←→ interface  F5 reload"
+                    ),
+                )?;
+                l(
+                    out,
+                    h - 3,
+                    Color::Grey,
+                    false,
+                    tr!(
+                        "  Enter в черновик  Esc назад",
+                        "  Enter save draft  Esc back"
+                    ),
+                )?;
+            }
             Mode::List | Mode::Confirm { .. } => {
                 l(
                     out,
@@ -307,8 +406,8 @@ impl Ui {
                         Color::Grey,
                         false,
                         tr!(
-                            "  m мониторинг  F1/? справка  n новое  e правка  d удалить  Space ±  [ ] порядок",
-                            "  m monitor  F1/? about  n new  e edit  d delete  Space toggle  [ ] reorder"
+                            "  s путь/службы  m мониторинг  F1/?  n новое  e правка  d удалить  Space ±  [ ]",
+                            "  s path/services  m monitor  F1/?  n new  e edit  d delete  Space ±  [ ]"
                         ),
                     )?;
                     l(
@@ -887,7 +986,99 @@ impl Ui {
         let mut draft = self.state.state.draft.clone();
         match &mut self.mode {
             Mode::Monitoring(_) => unreachable!(),
+            Mode::Target {
+                scope,
+                entries,
+                text,
+                row,
+                dev,
+            } => {
+                use crate::targets::{self, Scope};
+                let mut adapters = self
+                    .state
+                    .interfaces
+                    .iter()
+                    .filter(|i| i.up && i.name != "lo");
+                match key.code {
+                    KeyCode::Esc => self.mode = Mode::List,
+                    KeyCode::Left => *dev = dev.saturating_sub(1),
+                    KeyCode::Right => *dev = (*dev + 1).min(adapters.count().saturating_sub(1)),
+                    KeyCode::Up => *row = row.saturating_sub(1),
+                    KeyCode::Down => *row = (*row + 1).min(entries.len().saturating_sub(1)),
+                    KeyCode::Tab | KeyCode::F(5) => {
+                        if key.code == KeyCode::Tab {
+                            *scope = match scope {
+                                Scope::File => Scope::System,
+                                Scope::System => Scope::User,
+                                Scope::User => Scope::File,
+                            };
+                        }
+                        *row = 0;
+                        entries.clear();
+                        self.notice.clear();
+                        if *scope != Scope::File {
+                            *entries = targets::units(*scope, self.state.mode == "demo")?;
+                        }
+                    }
+                    KeyCode::Char(c)
+                        if *scope == Scope::File && !c.is_control() && text.len() < 4095 =>
+                    {
+                        text.push(c)
+                    }
+                    KeyCode::Backspace if *scope == Scope::File => {
+                        text.pop();
+                    }
+                    KeyCode::Enter => {
+                        let interface = adapters
+                            .nth(*dev)
+                            .context(tr!("Нет интерфейса", "No interface"))?
+                            .name
+                            .clone();
+                        let (value, expected) = if *scope == Scope::File {
+                            (text.as_str(), None)
+                        } else {
+                            let unit = entries
+                                .get(*row)
+                                .context(tr!("Выберите службу", "Select a service"))?;
+                            (unit.name.as_str(), Some(unit.group.as_str()))
+                        };
+                        self.state = targets::assign(
+                            socket,
+                            self.state.state.revision,
+                            *scope,
+                            value,
+                            expected,
+                            interface,
+                        )?;
+                        self.row = self.state.state.draft.rules.len().saturating_sub(1);
+                        self.notice = if *scope == Scope::File {
+                            tr!(
+                                "Черновик. После применения: splittun run-path /путь/к/файлу",
+                                "Draft. After apply: splittun run-path /path/to/file"
+                            )
+                        } else {
+                            tr!(
+                                "Служба добавлена в черновик. Сеть не менялась.",
+                                "Service saved to draft. No network changes."
+                            )
+                        }
+                        .into();
+                        self.mode = Mode::List;
+                    }
+                    _ => {}
+                }
+            }
             Mode::List => match key.code {
+                KeyCode::Char('s') => {
+                    self.notice.clear();
+                    self.mode = Mode::Target {
+                        scope: crate::targets::Scope::File,
+                        entries: Vec::new(),
+                        text: String::new(),
+                        row: 0,
+                        dev: 0,
+                    };
+                }
                 KeyCode::Char('m') => self.mode = Mode::Monitoring(monitoring::Screen::new()),
                 KeyCode::F(1) | KeyCode::Char('?') => self.mode = Mode::About { offset: 0 },
                 KeyCode::Esc | KeyCode::Char('q') => return Ok(false),
@@ -1657,6 +1848,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn draft_target_picker() -> Result<()> {
+        use crate::targets::Scope;
+        let mut ui = Ui {
+            state: test_status(),
+            row: 0,
+            mode: Mode::List,
+            notice: String::new(),
+        };
+        let press = |ui: &mut Ui, code| {
+            ui.on_key(
+                Path::new("/unavailable"),
+                KeyEvent::new(code, KeyModifiers::NONE),
+            )
+        };
+        press(&mut ui, KeyCode::Char('s'))?;
+        for c in "/opt/Мой клиент".chars() {
+            press(&mut ui, KeyCode::Char(c))?;
+        }
+        for scope in [Scope::System, Scope::User, Scope::File] {
+            press(&mut ui, KeyCode::Tab)?;
+            let Mode::Target {
+                scope: active,
+                text,
+                entries,
+                ..
+            } = &ui.mode
+            else {
+                panic!()
+            };
+            assert_eq!(*active, scope);
+            assert_eq!(entries.is_empty(), scope == Scope::File);
+            assert_eq!(text, "/opt/Мой клиент");
+        }
+        assert!(press(&mut ui, KeyCode::Enter).is_err());
+        press(&mut ui, KeyCode::Esc)?;
+        assert!(matches!(ui.mode, Mode::List));
+        assert!(ui.state.state.draft.rules.is_empty());
+        Ok(())
+    }
     #[test]
     fn exit_history_tui_read_only_diagnostics_in_both_languages() -> Result<()> {
         let mut state = test_status();

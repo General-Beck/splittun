@@ -2,7 +2,7 @@ Unicode true
 Target amd64-unicode
 RequestExecutionLevel user
 !include "MUI2.nsh"
-Name "SplitTun Windows Preview 4"
+Name "SplitTun Windows Preview 5"
 OutFile "..\target\SplitTun-Setup-Windows11-x64.exe"
 InstallDir "$LOCALAPPDATA\Programs\SplitTun"
 SetCompressor /SOLID lzma
@@ -27,8 +27,8 @@ Section
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\SplitTun.lnk" "$INSTDIR\splittun-win.exe"
   CreateShortcut "$SMPROGRAMS\SplitTun Web.lnk" "$INSTDIR\splittun-win.exe" "web"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SplitTun" "DisplayName" "SplitTun Windows Preview 4"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SplitTun" "DisplayVersion" "0.13.0-win.preview.4"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SplitTun" "DisplayName" "SplitTun Windows Preview 5"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SplitTun" "DisplayVersion" "0.14.0-win.preview.5"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SplitTun" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 SectionEnd
 Section "Uninstall"

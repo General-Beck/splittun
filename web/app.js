@@ -377,6 +377,7 @@ function renderStartup() {
 }
 function renderApps() {
   if (!state) return;
+  $("local-target-open").disabled = busy || appsBusy;
   renderStartup();
   const menu = $("apps-target");
   const current = menu.value;
@@ -451,6 +452,78 @@ function renderApps() {
 function appsStatus() {
   return appsError ? t("Список приложений недоступен. Нажмите «Обновить список».", "App list unavailable. Click “Refresh list”.") : t("Загрузка списка приложений…", "Loading apps…");
 }
+// Keep the revision from the moment the user opened the editor.
+(() => {
+  const dialog = $("local-target"), scope = $("local-scope"), file = $("local-file");
+  const picker = $("local-unit"), dev = $("local-dev"), save = $("local-save");
+  const local = ["127.0.0.1","[::1]","localhost"].includes(location.hostname);
+  $("local-target-actions").hidden = !local;
+  let revision, seq = 0, units = [], sending = false;
+  function describe() {
+    $("local-group").textContent = units[picker.selectedIndex]?.group || "";
+  }
+  async function update() {
+    const id = ++seq, isFile = scope.value === "file";
+    file.disabled = $("local-file-row").hidden = !isFile;
+    $("local-unit-row").hidden = isFile;
+    $("local-error").textContent = "";
+    units = []; picker.replaceChildren(); describe();
+    picker.disabled = true;
+    save.disabled = !isFile || !dev.options.length;
+    $("local-tip").textContent = isFile ?
+      t("Файл не запустится. После применения запустите его через splittun run-path.", "The file will not run. After applying, use splittun run-path.") :
+      t("Правило охватывает всю cgroup службы. Служба не перезапускается.", "This targets the entire service cgroup without restarting the service.");
+    if (!dev.options.length) $("local-error").textContent = t("Нет активного интерфейса.", "No active interface.");
+    if (isFile) return;
+    picker.replaceChildren(new Option(t("Загрузка…","Loading…"),""));
+    try {
+      const list = await rpc({op:"target_units",scope:scope.value}, "/api/desktop");
+      if (id !== seq) return;
+      units = list;
+      picker.replaceChildren(...units.map(u => new Option(u.name,u.name)));
+      if (!units.length) picker.add(new Option(t("Нет подходящих служб","No eligible services"),""));
+      picker.disabled = !units.length;
+      save.disabled = !units.length || !dev.options.length;
+      describe();
+    } catch (e) {
+      if (id === seq) { picker.replaceChildren(); $("local-error").textContent = e.message; }
+    }
+  }
+  $("local-target-open").onclick = () => {
+    if (!state || !local || sending) return;
+    revision = state.revision;
+    scope.value = "file"; file.value = "";
+    dev.replaceChildren(...state.interfaces.filter(i => i.up && i.name !== "lo").map(i => new Option(targetLabel(i.name),i.name)));
+    if ([...dev.options].some(o => o.value === targetDev())) dev.value = targetDev();
+    update(); dialog.showModal(); file.focus();
+  };
+  scope.onchange = $("local-reload").onclick = update;
+  picker.onchange = describe;
+  dialog.onclose = () => { ++seq; units = []; file.value = ""; };
+  dialog.oncancel = e => { if (sending) e.preventDefault(); };
+  $("local-close").onclick = () => dialog.close();
+  $("local-target-form").onsubmit = async e => {
+    e.preventDefault();
+    if (busy || appsBusy || sending || save.disabled) return;
+    const isFile = scope.value === "file", unit = units[picker.selectedIndex];
+    if (!isFile && !unit) return;
+    const input = isFile ? file.value : unit.name;
+    sending = appsBusy = true;
+    save.disabled = scope.disabled = $("local-reload").disabled = $("local-close").disabled = true;
+    try {
+      state = await rpc({op:"target_add",scope:scope.value,input,expected:unit?.group ?? null,interface:dev.value,revision}, "/api/desktop");
+      dialog.close();
+      const note = isFile ? t("Черновик сохранён. После применения: ","Draft saved. After applying: ") + "splittun run-path '" + input.replaceAll("'","'\\''") + "'" :
+        t("Служба в черновике. Проверьте план перед применением.","Service added to draft. Check the plan before applying.");
+      await reloadApps(note);
+    } catch (err) { editorError("local-target","local-error",err); }
+    finally {
+      sending = appsBusy = false;
+      save.disabled = scope.disabled = $("local-reload").disabled = $("local-close").disabled = false;
+      render();
+    }
+  };
+})();
 async function reloadApps(message, {failed = false, refresh = false} = {}) {
   // A successful write is authoritative even if the independent desktop request fails.
   // Discard old rows before exposing the new revision, including group launch buttons.

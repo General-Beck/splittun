@@ -47,6 +47,10 @@ start_daemon() {
     return 1
 }
 start_daemon
+if [[ -f /vm-splittun/targets ]]; then
+    source /vm-splittun/targets
+    exit 0
+fi
 
 # Only the native guest contains util-linux setpriv. No external NIC or shared filesystem.
 if [[ -x /usr/bin/setpriv ]]; then

@@ -41,3 +41,4 @@ bash ports/status-limit.sh "$bin"
 node ports/profile.cjs
 node tests/about.cjs
 node tests/web-health.cjs
+node tests/web-targets.cjs

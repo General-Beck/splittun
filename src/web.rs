@@ -28,6 +28,7 @@ use std::{
 const CODE_LIFETIME: Duration = Duration::from_secs(60);
 
 struct Web {
+    loopback: bool,
     socket: PathBuf,
     host: String,
     origin: String,
@@ -222,6 +223,24 @@ async fn desktop_api(State(s): State<Arc<Web>>, h: HeaderMap, body: Bytes) -> Ht
             );
         }
     };
+    if !s.loopback
+        && matches!(
+            req,
+            DesktopRequest::TargetUnits { .. } | DesktopRequest::TargetAdd { .. }
+        )
+    {
+        return protected(
+            (
+                StatusCode::CONFLICT,
+                Json(DesktopResponse::Error(message(
+                    &h,
+                    "Пути и службы доступны только локально",
+                    "Paths and services are local only",
+                ))),
+            )
+                .into_response(),
+        );
+    }
     let (code, response) = match tokio::task::spawn_blocking({
         let en = english(&h);
         move || crate::i18n::with_language(en, || desktop::handle(&s.socket, req))
@@ -311,6 +330,7 @@ fn web_state(socket: &Path, addr: std::net::SocketAddr, scheme: &str, key: &str)
         addr.to_string()
     };
     Arc::new(Web {
+        loopback: addr.ip().is_loopback(),
         socket: socket.to_owned(),
         origin: format!("{scheme}://{host}"),
         host,

@@ -37,7 +37,12 @@ if [[ -n ${SSTP_STABLE_TGZ:-} && -z ${SSTP_ROOT:-} ]]; then
     echo 'SSTP_STABLE_TGZ requires SSTP_ROOT (extracted sstp-client and libsstp-api-0)' >&2
     exit 2
 fi
-if [[ ${FAILBACK_LAB:-0} == 1 ]]; then
+if [[ ${TARGETS_LAB:-0} == 1 ]]; then
+    [[ ${FAILBACK_LAB:-0} == 0 && ${DAEMON_HEALTH_LAB:-0} == 0 && ${HEALTH_LAB:-0} == 0 && ${TUNNEL_LAB:-0} == 0 && -z ${SSTP_ROOT:-} && -z ${3:-} ]]
+    cp tests/targets-lab.sh "$root/vm-splittun/targets"
+    install -Dm755 tests/units-fixture.sh "$root/usr/bin/systemctl"
+    binaries+=(/usr/bin/jq)
+elif [[ ${FAILBACK_LAB:-0} == 1 ]]; then
     if [[ ${DAEMON_HEALTH_LAB:-0} == 1 || ${HEALTH_LAB:-0} == 1 || -n ${SSTP_ROOT:-} || ${TUNNEL_LAB:-0} == 1 || -n ${3:-} ]]; then
         echo 'Run FAILBACK_LAB separately from all other labs and upgrade tests.' >&2
         exit 2

@@ -20,7 +20,7 @@ dependencies = [
 
 [[package]]
 name = "splittun-mac"
-version = "0.13.0-preview.1"
+version = "0.14.0-preview.2"
 dependencies = [
  "libc",
  "socket2",

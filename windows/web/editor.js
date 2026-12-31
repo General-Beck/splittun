@@ -48,7 +48,7 @@ const strings={
  count:["Приложений","Apps"],nets:["Сетей","Networks"],active:["активно","active"],unknown:["Проверьте параметры профиля.","Check profile settings."],
  listnote:["Выбрано","Selected"],of:["из","of"],pathConflict:["Это приложение уже выбрано.","This application is already selected."]
 };
-let en=false,ready=false,initialized=false,busy=false,only=false,adapter="",checked=null,version="0.13.0-win.preview.4";
+let en=false,ready=false,initialized=false,busy=false,only=false,adapter="",checked=null,version="0.14.0-win.preview.5";
 let proxy=true,services=[],chosen=new Map(),editing=null;
 let adapters=[],apps=[],extra=new Map(),selected=new Map();
 const t=k=>strings[k][en?1:0];

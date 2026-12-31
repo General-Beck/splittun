@@ -17,6 +17,6 @@ swiftc -O -parse-as-library -target arm64-apple-macos13.0 -import-objc-header br
 codesign -f -s - --timestamp=none "$app"
 codesign --verify --strict "$app"
 "$app/Contents/MacOS/SplitTun" --self-check
-pkgbuild --component "$app" --install-location /Applications --identifier org.generalbeck.splittun --version 0.13.0.1 out/SplitTun-AppleSilicon.pkg
+pkgbuild --component "$app" --install-location /Applications --identifier org.generalbeck.splittun --version 0.14.0.2 out/SplitTun-AppleSilicon.pkg
 pkgutil --payload-files out/SplitTun-AppleSilicon.pkg
 shasum -a 256 out/SplitTun-AppleSilicon.pkg

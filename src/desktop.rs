@@ -72,6 +72,16 @@ pub enum Target<'a> {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DesktopRequest {
+    TargetUnits {
+        scope: crate::targets::Scope,
+    },
+    TargetAdd {
+        scope: crate::targets::Scope,
+        input: String,
+        expected: Option<String>,
+        interface: String,
+        revision: u64,
+    },
     Trace {
         id: String,
         address: std::net::IpAddr,
@@ -111,6 +121,7 @@ pub enum DesktopRequest {
 #[derive(Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum DesktopResponse {
+    Units(Vec<crate::targets::Unit>),
     Route(serde_json::Value),
     Apps(Vec<Item>),
     #[cfg(feature = "desktop")]
@@ -1507,6 +1518,24 @@ pub fn log(text: &str) {
 
 pub fn handle(socket: &Path, req: DesktopRequest) -> Result<DesktopResponse> {
     Ok(match req {
+        DesktopRequest::TargetUnits { scope } => DesktopResponse::Units(crate::targets::units(
+            scope,
+            service::status(socket)?.mode == "demo",
+        )?),
+        DesktopRequest::TargetAdd {
+            scope,
+            input,
+            expected,
+            interface,
+            revision,
+        } => DesktopResponse::Status(Box::new(crate::targets::assign(
+            socket,
+            revision,
+            scope,
+            &input,
+            expected.as_deref(),
+            interface,
+        )?)),
         DesktopRequest::Trace { id, address } => {
             ensure!(
                 catalog().contains_key(&id),

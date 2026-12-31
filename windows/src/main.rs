@@ -89,6 +89,13 @@ fn help() {
     println!("splittun-win.exe [--lang ru|en] <command>");
     for (name, hint) in [
         (
+            "diagnose FILE IPv4",
+            tr!(
+                "Проверить выбор маршрута без сетевых проб",
+                "Read-only route comparison without probes"
+            ),
+        ),
+        (
             "services",
             tr!("Службы с отдельным процессом", "Own-process services"),
         ),
@@ -182,6 +189,10 @@ fn run(args: &[String]) -> Result<()> {
                     "Valid format. System not checked. No network changes."
                 )
             );
+        }
+        #[cfg(windows)]
+        [s, file, ip] if s == "diagnose" => {
+            native::diagnose(&read_plan(file.as_ref())?, ip.parse()?)?
         }
         #[cfg(windows)]
         [] => console::menu()?,
