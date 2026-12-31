@@ -1,0 +1,76 @@
+#!/bin/bash
+# Add one rule to a versioned draft. This helper never applies a policy.
+set -euo pipefail
+export PATH=/usr/bin:/bin
+die(){ printf '%s\n' "$*" >&2; exit 2; }
+usage(){
+    printf '%s\n' 'SplitTun targets · revisions / черновики' \
+      'splittun-targets list [--user]' \
+      'splittun-targets service INTERFACE NAME.service [--user]' \
+      'splittun-targets app INTERFACE /absolute/path' \
+      'splittun-targets run /absolute/path [ARG ...]' \
+      'splittun-targets release /absolute/path' \
+      'Preview: splittun preview   |   No automatic apply / без автоматического применения'
+}
+check_unit(){
+    [[ $1 =~ ^[A-Za-z0-9_][A-Za-z0-9_.@-]*\.service$ ]] || die 'Invalid service'
+    case $1 in
+        splittun*|systemd-*|user@*|dbus*|ssh.service|sshd.service|ssh@*|sshd@*|NetworkManager*|networking.service|wpa_supplicant*|resolved.service|polkit.service|ufw.service|nftables.service|firewalld.service|tailscaled.service|zerotier-one.service|openvpn*|wg-quick@*|awg-quick@*|amnezia*|docker.service|containerd.service|podman.service)
+            die 'Reserved system, network or management service';;
+    esac
+}
+program(){
+    [[ $1 == /* && -f $1 && -x $1 && $1 != *$'\n'* ]] || die 'Expected an executable with an absolute path'
+    exe=$(realpath -e -- "$1")
+    [[ $exe != *$'\n'* ]] || die 'Invalid path'
+    digest=$(printf '%s' "$exe"|sha256sum)
+    label="local_${digest:0:24}"
+}
+case ${1:-help} in
+    -h|--help|help) usage; exit 0;;
+    list)
+        [[ $# == 1 || ( $# == 2 && $2 == --user ) ]] || die 'list [--user]'
+        shift
+        exec systemctl "$@" list-units --state=running --type=service --no-pager --plain;;
+    run|release)
+        [[ $# -ge 2 ]] || die 'Specify path'
+        program "$2"
+        if [[ $1 == release ]];then exec splittun release "$label";fi
+        shift 2
+        exec splittun run "$label" -- "$exe" "$@";;
+    service|app) [[ $# -ge 3 ]] || die 'Specify interface and unit or path';;
+    *) usage; exit 2;;
+esac
+iface=$2
+[[ $iface =~ ^[A-Za-z0-9_.-]{1,15}$ && $iface != lo ]] || die 'Invalid interface'
+state=$(splittun status)
+rev=$(jq -er '.revision | select(type == "number")' <<<"$state")
+jq -e --arg d "$iface" 'any(.interfaces[]; .name==$d and .up)' <<<"$state" >/dev/null || die 'No matching active adapter'
+if [[ $1 == service ]]; then
+    [[ $# == 3 || ( $# == 4 && $4 == --user ) ]] || die 'Options: [--user]'
+    unit=$3
+    check_unit "$unit"
+    args=()
+    if [[ $# == 4 ]];then args+=(--user);fi
+    systemctl "${args[@]}" is-active --quiet -- "$unit" || die 'Start the service separately first'
+    group=$(systemctl "${args[@]}" show --value -p ControlGroup -- "$unit")
+    [[ $group == /*/*.service && -d /sys/fs/cgroup$group && -e /sys/fs/cgroup/cgroup.controllers ]] || die 'No live systemd v2 cgroup'
+    check_unit "${group##*/}"
+    digest=$(printf '%s' "$group"|sha256sum)
+    title="svc:${unit:0:43}:${digest:0:10}"
+else
+    [[ $# == 3 ]] || die 'app INTERFACE /absolute/path'
+    program "$3"
+    group=$(splittun prepare "$label")
+    base=${exe##*/}
+    title="exe:${base:0:39}:${digest:0:12}"
+fi
+[[ $group =~ ^(/[A-Za-z0-9_.@-]+)+$ && $group/ != *'/../'* && $group/ != *'/./'* ]] || die 'Unsupported cgroup format'
+plan=$(jq -ce --arg cg "$group" --arg dev "$iface" --arg name "$title" '
+   .draft | if any(.rules[]; .kind=="app" and .value==$cg or .name==$name)
+   then error("Target already present; edit the existing draft in Web/TUI")
+   else .rules += [{name:$name,enabled:true,kind:"app",value:$cg,interface:$dev}] end' <<<"$state")
+printf 'Draft only / только черновик: %s -> %s\n' "$group" "$iface"
+splittun import /dev/stdin --revision "$rev" <<<"$plan" | jq -er '"Revision: \(.revision)"'
+printf '%s\n' 'Review the whole draft / проверьте весь черновик: splittun preview'
+if [[ $1 == app ]];then printf 'After explicit apply / после применения: splittun-targets run %q\n' "$exe";fi

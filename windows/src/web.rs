@@ -66,17 +66,25 @@ fn failure(msg: impl ToString) -> Response {
 async fn catalog(State(state): State<Arc<Local>>) -> Response {
     #[cfg(windows)]
     let result = tokio::task::spawn_blocking(|| -> anyhow::Result<_> {
-        Ok((crate::native::adapters()?, crate::catalog::apps()))
+        Ok((
+            crate::native::adapters()?,
+            crate::catalog::apps(),
+            crate::routing::services().ok(),
+        ))
     })
     .await;
     #[cfg(not(windows))]
     let result = tokio::task::spawn_blocking(|| -> anyhow::Result<_> {
-        Ok((Vec::<crate::policy::Adapter>::new(), Vec::<App>::new()))
+        Ok((
+            Vec::<crate::policy::Adapter>::new(),
+            Vec::<App>::new(),
+            Some(Vec::<crate::policy::Service>::new()),
+        ))
     })
     .await;
     match result {
-        Ok(Ok((adapters, apps))) => {
-            Json(json!({"adapters":adapters,"apps":apps,"version":VERSION,"en":state.en}))
+        Ok(Ok((adapters, apps,services))) => {
+            Json(json!({"adapters":adapters,"apps":apps,"services":services,"version":VERSION,"en":state.en}))
                 .into_response()
         }
         Ok(Err(e)) => failure(e),

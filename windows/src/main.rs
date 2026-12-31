@@ -7,8 +7,13 @@ mod catalog;
 #[cfg(windows)]
 mod console;
 #[cfg(windows)]
+#[path = "../../shared/https_route.rs"]
+mod https_route;
+#[cfg(windows)]
 mod native;
 mod policy;
+#[cfg(windows)]
+mod routing;
 mod web;
 use anyhow::{Result, bail, ensure};
 use policy::*;
@@ -16,6 +21,22 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn summary(p: &Plan) {
     println!("\nSplitTun {VERSION}  |  {}", p.adapter);
+    if let Some(port) = p.https_port {
+        println!(
+            "{}",
+            tfmt!(
+                "Маршрут HTTPS через http://127.0.0.1:{port}. Только клиенты с явной настройкой прокси. Без WFP и системных маршрутов.",
+                "HTTPS via http://127.0.0.1:{port}. Opted-in clients only. No WFP or system routes."
+            )
+        );
+        for path in &p.apps {
+            println!("  EXE: {path}");
+        }
+        for svc in &p.services {
+            println!("  {}: {}", svc.name, svc.path);
+        }
+        return;
+    }
     if !p.apps.is_empty() {
         println!(
             "{}",
@@ -67,6 +88,17 @@ fn help() {
     println!("SplitTun {VERSION} | Windows 11 x64 | {}", i18n::language());
     println!("splittun-win.exe [--lang ru|en] <command>");
     for (name, hint) in [
+        (
+            "services",
+            tr!("Службы с отдельным процессом", "Own-process services"),
+        ),
+        (
+            "route FILE",
+            tr!(
+                "Сеанс маршрутизации HTTPS по профилю",
+                "Opt-in HTTPS routing session"
+            ),
+        ),
         (
             "web",
             tr!(
@@ -153,6 +185,12 @@ fn run(args: &[String]) -> Result<()> {
         }
         #[cfg(windows)]
         [] => console::menu()?,
+        #[cfg(windows)]
+        [s] if s == "services" => {
+            println!("{}", serde_json::to_string_pretty(&routing::services()?)?)
+        }
+        #[cfg(windows)]
+        [s, file] if s == "route" => routing::start(read_plan(file.as_ref())?)?,
         #[cfg(windows)]
         [s] if s == "web" => web::serve()?,
         #[cfg(windows)]

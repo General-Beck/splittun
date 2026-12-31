@@ -41,13 +41,24 @@
   </div>
  </div>
  <div id="error" role="alert" hidden></div>
+ <div class="modebar card">
+  <div class="switch"><button id="proxyMode" data-t="proxy"></button><button id="guardMode" data-t="guard"></button></div>
+  <p id="modeHint"></p>
+  <label id="portBox"><span data-t="port"></span><input id="port" type="number" min="1024" max="65535" value="18761"></label>
+ </div>
  <div class="columns">
   <div class="left">
    <section class="card">
     <div class="line"><h2 data-t="adapter"></h2><span class="count" id="ad-count"></span></div>
     <div id="adapters" role="radiogroup" aria-label="Adapter"></div>
    </section>
-   <details class="card" id="network">
+   <section class="card" id="serviceBox">
+    <div class="line"><h2 data-t="services"></h2><span class="count" id="svcCount"></span></div>
+    <p data-t="serviceHelp"></p>
+    <div class="searchbox"><svg><use href="#searchIcon"/></svg><input id="findSvc" type="search" autocomplete="off"></div>
+    <div id="services"></div>
+   </section>
+   <details class="card" id="network" hidden>
     <summary><svg><use href="#nodes"/></svg><span data-t="net"></span><small id="net-count"></small><svg class="chev"><use href="#down"/></svg></summary>
     <p data-t="netnote"></p>
     <label><span data-t="cidr"></span><textarea rows="3" id="nets" placeholder="10.77.0.0/16"></textarea></label>
@@ -64,6 +75,7 @@
      <button type="submit" class="tint" id="add"><svg><use href="#plus"/></svg><span data-t="include"></span></button>
     </div>
     <div class="message" role="alert" id="invalid"></div>
+    <button type="button" class="link" id="cancelEdit" data-t="cancel" hidden></button>
     <p id="picknote" role="status"></p>
    </form>
    <div class="searchbox"><svg><use href="#searchIcon"/></svg><input type="search" id="search" autocomplete="off"></div>

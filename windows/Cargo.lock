@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "splittun-win"
-version = "0.13.0-win.preview.3"
+version = "0.13.0-win.preview.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -360,6 +360,7 @@ dependencies = [
  "ipnet",
  "serde",
  "serde_json",
+ "socket2",
  "tokio",
  "tower",
  "windows-sys",

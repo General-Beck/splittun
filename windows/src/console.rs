@@ -82,6 +82,8 @@ fn draft() -> Result<Plan> {
     };
     let p = Plan {
         schema: 1,
+        services: vec![],
+        https_port: None,
         adapter: a.guid.clone(),
         apps,
         networks,
@@ -124,6 +126,10 @@ impl Drop for Interrupt {
 }
 
 pub fn process(p: &Plan, apply: bool) -> Result<()> {
+    ensure!(
+        !apply || p.https_port.is_none(),
+        "HTTPS: use option 7 / route FILE"
+    );
     summary(p);
     let a = native::preflight(p)?;
     println!(
@@ -239,6 +245,10 @@ fn choice(s: &str) -> Result<()> {
         }
         "5" => crate::run(&["demo".to_owned()]),
         "6" => crate::web::serve(),
+        "7" => {
+            let file = input("JSON >")?;
+            crate::routing::start(read_plan(file.trim_matches('"').as_ref())?)
+        }
         _ => Ok(()),
     }
 }
@@ -250,8 +260,8 @@ pub fn menu() -> Result<()> {
             println!(
                 "{}",
                 tr!(
-                    "  1   Сетевые адаптеры\n  2   Создать профиль\n  3   Проверить и просмотреть профиль\n  4   Начать временный сеанс (администратор)\n  5   Пример без сети\n  6   Web-интерфейс (локальный)\n  L   English\n  0   Выход",
-                    "  1   Network adapters\n  2   Create profile\n  3   Check and preview profile\n  4   Start temporary session (administrator)\n  5   Offline example\n  6   Local Web interface\n  L   Русский\n  0   Exit"
+                    "  1   Сетевые адаптеры\n  2   Создать профиль\n  3   Проверить и просмотреть профиль\n  4   Начать временный сеанс (администратор)\n  5   Пример без сети\n  6   Web-интерфейс (локальный)\n  7   Маршрут HTTPS для приложений и служб\n  L   English\n  0   Выход",
+                    "  1   Network adapters\n  2   Create profile\n  3   Check and preview profile\n  4   Start temporary session (administrator)\n  5   Offline example\n  6   Local Web interface\n  7   HTTPS route for apps and services\n  L   Русский\n  0   Exit"
                 )
             );
             input("\n  >")

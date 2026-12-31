@@ -1,0 +1,9 @@
+{
+  "schema": 2,
+  "adapter": "00000000-0000-0000-0000-000000000000",
+  "apps": ["D:\\Custom Apps\\Client.exe"],
+  "services": [{"name":"ExampleAgent","path":"C:\\Program Files\\Example\\Agent.exe"}],
+  "https_port": 18761,
+  "networks": [],
+  "gateway": null
+}

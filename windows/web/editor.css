@@ -1,5 +1,10 @@
 :root{--ink:#16263c;--muted:#576b84;--sub:#65778c;--blue:#215cdf;--line:#dce4ee;--soft:#eff5ff;--xs:12px;--sm:13px;--body:15px;--large:18px;--title:clamp(25px,3vw,32px);font:var(--body)/1.5 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;color:var(--ink);background:#f3f6fb}
 #adapters{max-height:375px;overflow:auto;scrollbar-width:thin;scrollbar-color:#c8d5e5 transparent;grid-template-columns:minmax(0,1fr)}
+.modebar{display:flex;gap:18px;align-items:center;margin-bottom:18px;flex-wrap:wrap}.modebar p{flex:1;min-width:210px}.modebar .switch button{padding:8px 12px;font-size:13px}
+#portBox{font-size:13px;display:flex;gap:8px;align-items:center}#port{width:92px;padding:6px;border:1px solid var(--line);border-radius:7px}
+#serviceBox p{margin:8px 0}#services{max-height:236px;overflow:auto}#services .program{padding:8px;min-height:53px}
+.program .pathEdit{color:var(--blue);font-size:12px;min-height:32px;padding:3px 7px}#cancelEdit{color:var(--blue);font-size:13px;padding-left:0}
+@media(max-width:580px){.modebar{gap:10px}.modebar .switch{width:100%}.modebar .switch button{white-space:normal;flex:1;padding:6px}.modebar p{flex-basis:100%}}
 html[data-mode="sample"] main #apps{max-height:none}
 @media(min-width:961px) and (max-height:850px){header .nav{height:60px}main .intro{margin:20px 0 18px}main #adapters{gap:8px;margin-top:15px;max-height:316px}main .card:not(details){padding:16px 20px}main #apps{max-height:266px}main .device{min-height:62px;padding:10px 12px}main .foot{margin-top:14px}main .searchbox{margin-top:12px}main .limit{margin-top:10px}}
 *{box-sizing:border-box}body,h1,h2,p{margin:0}button,input,textarea{font:inherit;color:inherit}button,summary{cursor:pointer}button{display:inline-flex;align-items:center;justify-content:center;gap:8px;background:none;border:0;border-radius:8px;min-height:38px;padding:0 14px;white-space:nowrap;font-size:14px;font-weight:600;transition:background .14s,color .14s}

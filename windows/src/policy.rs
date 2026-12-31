@@ -8,10 +8,21 @@ pub const METRIC: u32 = 427;
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub struct Service {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Plan {
     pub schema: u32,
     pub adapter: String,
     pub apps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<Service>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub https_port: Option<u16>,
     pub networks: Vec<Ipv4Net>,
     pub gateway: Option<Ipv4Addr>,
 }
@@ -80,7 +91,27 @@ pub(crate) fn local_exe(s: &str) -> bool {
 
 impl Plan {
     pub fn validate(&self) -> Result<()> {
-        ensure!(self.schema == 1, "schema != 1");
+        match (self.schema, self.https_port) {
+            (1, None) => ensure!(self.services.is_empty(), "Services need HTTPS mode"),
+            (2, Some(1024..=65535)) => ensure!(
+                self.networks.is_empty() && self.gateway.is_none(),
+                "Separate HTTPS and system routes"
+            ),
+            _ => anyhow::bail!("Invalid schema or HTTPS port"),
+        }
+        ensure!(self.services.len() <= 16, "max 16 services");
+        let mut names = HashSet::new();
+        for svc in &self.services {
+            ensure!(
+                local_exe(&svc.path)
+                    && !svc.name.is_empty()
+                    && svc.name.len() <= 256
+                    && !svc.name.contains(['\\', '/'])
+                    && !svc.name.chars().any(char::is_control)
+                    && names.insert(svc.name.to_lowercase()),
+                "Invalid service"
+            );
+        }
         ensure!(
             self.adapter.len() == 36
                 && self
@@ -95,7 +126,7 @@ impl Plan {
             "GUID"
         );
         ensure!(
-            !self.apps.is_empty() || !self.networks.is_empty(),
+            !self.apps.is_empty() || !self.networks.is_empty() || !self.services.is_empty(),
             tr!("Пустой профиль", "Empty profile")
         );
         ensure!(
@@ -276,6 +307,30 @@ mod tests {
         assert_eq!(p, imported);
         imported.apps.push(p.apps[0].to_lowercase());
         assert!(imported.validate().is_err());
+    }
+    #[test]
+    fn https_services_never_become_machine_routes() {
+        let mut p = sample();
+        p.schema = 2;
+        p.https_port = Some(18761);
+        p.apps.clear();
+        p.services = vec![Service {
+            name: "Example".into(),
+            path: r"C:\Example\Service.exe".into(),
+        }];
+        assert!(p.validate().is_err());
+        p.gateway = None;
+        p.networks.clear();
+        p.validate().unwrap();
+        assert_eq!(
+            p,
+            serde_json::from_slice::<Plan>(&serde_json::to_vec(&p).unwrap()).unwrap()
+        );
+        p.https_port = Some(80);
+        assert!(p.validate().is_err());
+        p.schema = 1;
+        p.https_port = None;
+        assert!(p.validate().is_err());
     }
     #[test]
     fn guard_without_routes() {

@@ -6,6 +6,14 @@ const demo=document.documentElement.dataset.mode==="sample";
 const key=demo?"":location.hash.slice(1);
 if(!demo&&key) history.replaceState(null,"",location.pathname);
 const strings={
+ proxy:["Маршрут HTTPS","HTTPS routing"],guard:["Фильтр WFP и сети","WFP guard and networks"],port:["Порт","Port"],
+ proxyHelp:["Настройте прокси только в выбранных программах или службах. Поддерживаются CONNECT и внешний IPv4:443.","Configure the proxy only in selected programs or services. CONNECT to external IPv4:443 only."],
+ serviceHelp:["Запущенные службы с отдельным процессом и доступным путём. Общие процессы не выбираются.","Running services with a dedicated process and readable path. Shared hosts are excluded."],
+ services:["Службы","Services"],svcsearch:["Имя службы или путь","Service name or path"],nosvc:["Нет подходящих служб","No matching services"],
+ edit:["Путь","Path"],replace:["Заменить","Replace"],cancel:["Отменить замену пути","Cancel path change"],
+ unavailable:["Недоступно","Unavailable"],startProxy:["Сохраните JSON, откройте пункт 7 и подтвердите START. Укажите прокси только в выбранных клиентах.","Save JSON, open option 7 and confirm START. Configure the proxy only in selected clients."],
+ routeNote:["Вне прокси соединения не перехватываются. Системные маршруты не меняются.","Other connections are not intercepted. No system route changes."],
+ badport:["Порт должен быть от 1024 до 65535.","Port must be between 1024 and 65535."],
  title:["Профиль маршрутизации","Routing profile"],refresh:["Обновить","Refresh"],import:["Открыть JSON","Open JSON"],
  subtitle:["Выберите сетевой адаптер и приложения для этого профиля.","Choose a network adapter and applications for this profile."],
  sample:["Пример с вымышленными данными. Доступа к компьютеру нет.","Sample data only. This preview has no access to your PC."],
@@ -29,7 +37,7 @@ const strings={
  missingExe:["Добавьте приложение или укажите сеть IPv4.","Add an application or IPv4 network."],
  badexe:["Укажите полный путь к локальному .exe, например C:\\Apps\\Client.exe.","Enter an absolute local .exe path, e.g. C:\\Apps\\Client.exe."],
  waiting:["Ожидание окна Windows…","Waiting for Windows…"],limit:["Выберите не более 16 приложений.","Select up to 16 applications."],
- badjson:["Нужен профиль SplitTun для Windows (JSON до 64 КиБ, схема 1).","Expected a SplitTun Windows profile (JSON up to 64 KiB, schema 1)."],
+ badjson:["Нужен профиль SplitTun для Windows (JSON до 64 КиБ, схема 1 или 2).","Expected a SplitTun Windows profile (JSON up to 64 KiB, schema 1 or 2)."],
  invalidnet:["Проверьте частные подсети IPv4 /16…/32, пересечения и шлюз.","Check private IPv4 networks /16 to /32, overlaps and gateway."],
  auth:["Откройте полную ссылку с ключом из консоли SplitTun. Не пересылайте её.","Open the complete private URL from the SplitTun console. Do not share it."],
  lost:["Нет связи со SplitTun. Запустите web и откройте новую ссылку из консоли.","Cannot reach SplitTun. Start web and use the new console URL."],
@@ -40,7 +48,8 @@ const strings={
  count:["Приложений","Apps"],nets:["Сетей","Networks"],active:["активно","active"],unknown:["Проверьте параметры профиля.","Check profile settings."],
  listnote:["Выбрано","Selected"],of:["из","of"],pathConflict:["Это приложение уже выбрано.","This application is already selected."]
 };
-let en=false,ready=false,initialized=false,busy=false,only=false,adapter="",checked=null,version="0.13.0-win.preview.3";
+let en=false,ready=false,initialized=false,busy=false,only=false,adapter="",checked=null,version="0.13.0-win.preview.4";
+let proxy=true,services=[],chosen=new Map(),editing=null;
 let adapters=[],apps=[],extra=new Map(),selected=new Map();
 const t=k=>strings[k][en?1:0];
 const text=(id,v)=>{$(id).textContent=v};
@@ -52,6 +61,7 @@ function sample(){
  const base="C:\\Program Files\\";
  const data=[["AmneziaVPN","vpn",12],["Ethernet","adapter",5],["Wi-Fi","wifi",8],["ZeroTier One","nodes",19]];
  return {version,adapters:data.map(([name,kind,index],i)=>({name,kind,index,up:i!==3,guid:"00000000-0000-4000-8000-00000000000"+i})),
+ services:["BackupAgent","SyncWorker","MetricsRelay"].map(name=>({name,path:base+name+"\\"+name+".exe"})),
  apps:["Mozilla Firefox\\firefox.exe","Google\\Chrome\\Application\\chrome.exe","Microsoft\\Edge\\Application\\msedge.exe","Telegram Desktop\\Telegram.exe","Microsoft VS Code\\Code.exe","VideoLAN\\VLC\\vlc.exe","Windows Terminal\\WindowsTerminal.exe"].map((p,i)=>({path:base+p,running:[0,3].includes(i)}))};
 }
 async function api(route,body={}){
@@ -88,7 +98,34 @@ function glyph(path){
  return box;
 }
 function current(){return adapters.find(a=>a.guid===adapter&&a.up)}
-function networkList(){return $("nets").value.trim().split(/[,;\s]+/).filter(Boolean)}
+function networkList(){return proxy?[]:$("nets").value.trim().split(/[,;\s]+/).filter(Boolean)}
+function renderServices(){
+ const list=$("services"),q=$("findSvc").value.toLowerCase();
+ list.replaceChildren();
+ const available=new Map(services.map(v=>[v.name.toLowerCase(),v]));
+ for(const [id,item] of new Map([...available,...chosen])){
+  if(!(item.name+" "+item.path).toLowerCase().includes(q))continue;
+  const row=node("label","program"),info=node("span","info"),cb=node("input");
+  const offline=available.get(id)?.path!==item.path;
+  info.append(node("strong","",item.name),node("small","",item.path));row.title=item.path;
+  cb.type="checkbox";cb.checked=chosen.has(id);
+  cb.onchange=()=>{
+   if(cb.checked&&chosen.size>=16){cb.checked=false;error(t("services")+": 16");return}
+   if(cb.checked)chosen.set(id,item);else chosen.delete(id);
+   statusLine();if(offline)renderServices();
+  };
+  row.append(info);if(offline)row.append(node("small","",t("unavailable")));row.append(cb);list.append(row);
+ }
+ if(!list.children.length)list.append(node("p","empty",t("nosvc")));
+}
+function mode(){
+ $("network").hidden=proxy;$("serviceBox").hidden=$("portBox").hidden=!proxy;
+ $("proxyMode").setAttribute("aria-pressed",String(proxy));$("guardMode").setAttribute("aria-pressed",String(!proxy));
+ text("modeHint",t(proxy?"proxyHelp":"scope"));
+ $("findSvc").placeholder=t("svcsearch");$("findSvc").setAttribute("aria-label",t("svcsearch"));
+ $("add").querySelector("span").textContent=t(editing?"replace":"include");$("cancelEdit").hidden=!editing;
+ renderServices();statusLine();
+}
 function items(){
  const all=new Map(apps.map(a=>[a.path.toLowerCase(),a]));
  for(const [k,path] of [...extra,...selected])if(!all.has(k))all.set(k,{path,running:false});
@@ -110,15 +147,16 @@ function renderAdapters(){
 }
 function statusLine(){
  const n=networkList().length;
- text("status",(current()?.name||t("choose"))+"   ·   "+t("count")+": "+selected.size+"   ·   "+t("nets")+": "+n);
+ text("status",(current()?.name||t("choose"))+"   ·   "+t("count")+": "+selected.size+"   ·   "+t(proxy?"services":"nets")+": "+(proxy?chosen.size:n));
+ text("svcCount",chosen.size+" / 16");
  text("net-count",n||t("optional"));text("limit",en?"Profile limit: 16 applications":"Лимит профиля: 16 приложений");
  text("selected",t("sel")+" ("+selected.size+")");
  $("clear").disabled=selected.size===0;
  const pending=$("path").value.trim();
- $("check").disabled=$("saveProfile").disabled=busy||!ready||!current()||(!selected.size&&!n&&!pending)||$("browse").disabled;
+ $("check").disabled=$("saveProfile").disabled=busy||!ready||!current()||(!selected.size&&!n&&!pending&&!(proxy&&chosen.size))||$("browse").disabled;
  notice("");
  text("checkLabel",busy?t("wait"):t("review"));
- document.querySelector('[data-t="scope"]').textContent=t(n&&!selected.size?"bind":"scope");
+ document.querySelector('[data-t="scope"]').textContent=proxy?"http://127.0.0.1:"+$("port").value+" · "+t("routeNote"):t(n&&!selected.size?"bind":"scope");
 }
 function renderApps(){
  const all=items(),q=$("search").value.trim().toLowerCase(),list=$("apps"),previous=list.scrollTop;
@@ -135,7 +173,9 @@ function renderApps(){
    error("");if(cb.checked)selected.set(id,path);else selected.delete(id);
    if(only)renderApps();else statusLine();
   };
-  row.title=path;row.append(glyph(path),info);if(running)row.append(node("span","live",t("visible")));row.append(cb);list.append(row);
+  const change=node("button","pathEdit",t("edit"));change.type="button";change.title=t("edit")+": "+path;
+  change.onclick=e=>{e.preventDefault();editing=id;$("path").value=path;text("invalid","");text("picknote","");mode();$("path").focus();$("path").select()};
+  row.title=path;row.append(glyph(path),info);if(running)row.append(node("span","live",t("visible")));row.append(change,cb);list.append(row);
  }
  if(!list.children.length)list.append(node("p","empty",only&&!selected.size?t("noapps"):t("empty")));
  list.scrollTop=previous;statusLine();
@@ -149,13 +189,13 @@ function render(){
  text("subtitle",t(demo?"sample":"subtitle"));text("version","SplitTun  "+version);
  text("connection",t(demo?"test":ready?"local":"offline"));$("connection").className="badge"+(demo?" demo":ready?"":" off");
  text("clear",t("clear"));text("picknote","");$("browse").hidden=demo;
- renderAdapters();renderApps();
+ renderAdapters();renderApps();mode();
 }
 async function refresh(){
  $("reload").disabled=true;ready=false;statusLine();error("");text("connection",t("loading"));
  try{
   const data=demo?sample():await api("catalog");
-  adapters=data.adapters;apps=data.apps;version=data.version;
+  adapters=data.adapters;apps=data.apps;services=data.services||[];version=data.version;
   if(!demo)apps.sort((a,b)=>Number(b.running)-Number(a.running)||appName(a.path).localeCompare(appName(b.path)));
   if(!initialized){
    if(demo){adapter=adapters[0].guid;for(const i of [0,3])selected.set(apps[i].path.toLowerCase(),apps[i].path)}
@@ -171,7 +211,11 @@ function reserved(s){return /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])$/i
 function exeOK(s){return typeof s==="string" && /^[a-z]:\\[^<>:"/|?*\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]+\.exe$/i.test(s)&&s.slice(3).split("\\").every(p=>p&&!/[. ]$/.test(p)&&!reserved(p))&&new TextEncoder().encode(s).length<=1024}
 function ip(s){if(!/^(\d{1,3}\.){3}\d{1,3}$/.test(s))return -1;const parts=s.split(".");return parts.some(n=>+n>255||String(+n)!==n)?-1:parts.reduce((a,x)=>a*256+Number(x),0)}
 function validate(p){
- if(!p||p.schema!==1||typeof p.adapter!=="string"||!/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(p.adapter)||!Array.isArray(p.apps)||!Array.isArray(p.networks)||Object.keys(p).some(k=>!["schema","adapter","networks","gateway","apps"].includes(k))||(!p.apps.length&&!p.networks.length))throw Error(t("badjson"));
+ if(!p||![1,2].includes(p.schema)||typeof p.adapter!=="string"||!/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(p.adapter)||!Array.isArray(p.apps)||!Array.isArray(p.networks)||Object.keys(p).some(k=>!["schema","adapter","networks","gateway","apps","services","https_port"].includes(k)))throw Error(t("badjson"));
+ const sv=p.services===undefined?[]:p.services;
+ if(!Array.isArray(sv)||sv.length>16||sv.some(v=>!v||!exeOK(v.path)||typeof v.name!=="string"||!v.name||new TextEncoder().encode(v.name).length>256||/[\\/\x00-\x1f]/.test(v.name)||Object.keys(v).length!==2)||new Set(sv.map(v=>v.name.toLowerCase())).size!==sv.length)throw Error(t("badjson"));
+ if(p.schema===1&&(sv.length||p.https_port!=null)||p.schema===2&&p.networks.length||!sv.length&&!p.apps.length&&!p.networks.length)throw Error(t("badjson"));
+ if(p.schema===2&&(!Number.isInteger(p.https_port)||p.https_port<1024||p.https_port>65535))throw Error(t("badport"));
  if(p.apps.length>16)throw Error(t("limit"));
  if(!p.apps.every(exeOK)||new Set(p.apps.map(a=>a.toLowerCase())).size!==p.apps.length)throw Error(t("badexe"));
  if(!p.networks.length){if(p.gateway!=null)throw Error(t("invalidnet"));return}
@@ -185,6 +229,7 @@ function validate(p){
  }
 }
 function plan(){
+ if(proxy)return {schema:2,adapter,apps:[...selected.values()],services:[...chosen.values()],https_port:Number($("port").value),networks:[],gateway:null};
  const networks=networkList();return {schema:1,adapter,apps:[...selected.values()],networks,gateway:networks.length?$("gateway").value.trim():null};
 }
 async function review(){
@@ -196,20 +241,24 @@ async function review(){
   checked=result;const group=$("summary");group.replaceChildren();
   function part(title,values){group.append(node("b","",title));for(const v of values)group.append(node("div","",v))}
   part(t("adapter"),[a.name+" · ID "+a.index,a.guid]);
-  if(result.apps.length)part(t("filter"),result.apps);
+  if(result.schema===2)part(t("proxy"),["http://127.0.0.1:"+result.https_port]);
+  if(result.apps.length)part(t(result.schema===2?"apps":"filter"),result.apps);
+  if(result.services?.length)part(t("services"),result.services.map(v=>v.name+" · "+v.path));
+  document.querySelector('[data-t="next"]').textContent=t(result.schema===2?"startProxy":"next");
   if(result.networks.length)part(t("routes"),result.networks.map(n=>n+" → "+result.gateway));
   text("reviewNote",t(demo?"samplecheck":"checked"));$("review").showModal();
  }catch(e){error(message(e))}finally{busy=false;statusLine()}
 }
 function include(value){
  const p=value.trim().replace(/^"(.*)"$/,"$1").replaceAll("/","\\");if(!exeOK(p))throw Error(t("badexe"));
- const k=p.toLowerCase();if(selected.has(k))throw Error(t("pathConflict"));if(selected.size>=16)throw Error(t("limit"));
+ const k=p.toLowerCase();if(k!==editing&&selected.has(k))throw Error(t("pathConflict"));if(selected.size>=16&&!selected.has(editing))throw Error(t("limit"));
+ if(editing){selected.delete(editing);extra.delete(editing);editing=null;mode()}
  extra.set(k,p);selected.set(k,p);only=true;$("search").value="";$("path").value="";
  $("path").removeAttribute("aria-invalid");text("invalid","");text("picknote",t("added")+p);
  error("");renderApps();$("apps").scrollTop=$("apps").scrollHeight;
 }
 function flushPath(required=false){
- if(!required&&!$("path").value.trim())return true;
+ if(!required&&!editing&&!$("path").value.trim())return true;
  try{include($("path").value);return true}
  catch(e){text("invalid",message(e));text("picknote","");$("path").setAttribute("aria-invalid","true");$("path").focus();return false}
 }
@@ -226,7 +275,7 @@ function saveJSON(fromReview=false){
  try{
   if(!ready||!current())throw Error(t("choose"));
   const profile=fromReview?checked:plan();
-  if(!profile||!profile.apps.length&&!profile.networks.length)throw Error(t("missingExe"));
+  if(!profile||!profile.apps.length&&!profile.networks.length&&!profile.services?.length)throw Error(t("missingExe"));
   validate(profile);
   const name=filename(),data=new Blob([JSON.stringify(profile,null,2)+"\n"],{type:"application/json;charset=utf-8"});
   if(data.size>65536)throw Error(t("badjson"));
@@ -239,6 +288,9 @@ function saveJSON(fromReview=false){
  $("saveNotice").scrollIntoView({block:"nearest"});
 }
 $("check").querySelector("span").id="checkLabel";
+$("proxyMode").onclick=()=>{proxy=true;mode()};$("guardMode").onclick=()=>{proxy=false;mode()};
+$("port").oninput=statusLine;$("findSvc").oninput=renderServices;
+$("cancelEdit").onclick=()=>{editing=null;$("path").value="";$("path").oninput();mode()};
 $("ru").onclick=()=>{en=false;render()};$("en").onclick=()=>{en=true;render()};
 $("reload").onclick=refresh;$("search").oninput=()=>{$("apps").scrollTop=0;renderApps()};
 for(const v of ["all","selected"])$(v).onclick=()=>{only=v==="selected";$("apps").scrollTop=0;renderApps()};
@@ -260,6 +312,8 @@ $("file").onchange=async e=>{
  try{
   if(f.size>65536)throw Error(t("badjson"));
   const p=JSON.parse(await f.text());validate(p);
+  proxy=p.schema===2;editing=null;$("port").value=p.https_port||18761;$("findSvc").value="";
+  chosen=new Map((p.services||[]).map(v=>[v.name.toLowerCase(),v]));
   $("path").value="";$("path").removeAttribute("aria-invalid");text("invalid","");
   $("filename").value=f.name.replace(/\.json$/i,"");$("filename").removeAttribute("aria-invalid");
   adapter=p.adapter.toLowerCase();selected=new Map(p.apps.map(p=>[p.toLowerCase(),p]));extra=new Map(selected);

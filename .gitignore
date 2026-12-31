@@ -1,5 +1,7 @@
 /target/
 /windows/target/
+/macos/target/
+/macos/out/
 /.cargo-cache/
 *.tar.gz
 /dist/

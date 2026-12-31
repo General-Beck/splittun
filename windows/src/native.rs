@@ -166,6 +166,16 @@ pub fn preflight(p: &Plan) -> Result<Adapter> {
     for s in &p.apps {
         check_exe(s)?;
     }
+    if !p.services.is_empty() {
+        let current = crate::routing::services()?;
+        for service in &p.services {
+            ensure!(
+                current.contains(service),
+                "Service stopped, inaccessible or changed: {}",
+                service.name
+            );
+        }
+    }
     Ok(a)
 }
 
@@ -313,6 +323,10 @@ pub struct Session {
 }
 impl Session {
     pub fn start(p: &Plan, expected: &Adapter) -> Result<Self> {
+        ensure!(
+            p.schema == 1 && p.https_port.is_none() && p.services.is_empty(),
+            "Not a WFP profile"
+        );
         ensure!(&preflight(p)? == expected, "Adapter changed");
         let mut session = Self {
             created: Vec::with_capacity(p.networks.len()),
