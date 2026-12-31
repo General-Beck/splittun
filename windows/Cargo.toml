@@ -1,6 +1,6 @@
 [package]
 name = "splittun-win"
-version = "0.13.0-win.preview.2"
+version = "0.13.0-win.preview.3"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"

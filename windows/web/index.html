@@ -56,7 +56,16 @@
    </details>
   </div>
   <section class="card apps">
-   <div class="line"><h2 data-t="apps"></h2><button class="tint" id="add"><svg><use href="#plus"/></svg><span data-t="add"></span></button></div>
+   <div class="line"><h2 data-t="apps"></h2><button class="tint" id="browse" type="button"><svg><use href="#open"/></svg><span data-t="browse"></span></button></div>
+   <form id="exeform" novalidate>
+    <label for="path" data-t="full"></label>
+    <div class="pathrow">
+     <input type="text" id="path" placeholder="C:\Program Files\Example\Example.exe" autocomplete="off" spellcheck="false" dir="ltr" aria-describedby="invalid">
+     <button type="submit" class="tint" id="add"><svg><use href="#plus"/></svg><span data-t="include"></span></button>
+    </div>
+    <div class="message" role="alert" id="invalid"></div>
+    <p id="picknote" role="status"></p>
+   </form>
    <div class="searchbox"><svg><use href="#searchIcon"/></svg><input type="search" id="search" autocomplete="off"></div>
    <div class="tabs"><button id="all"></button><button id="selected"></button><button id="clear" class="link"></button></div>
    <div id="apps" aria-label="EXE"></div>
@@ -65,19 +74,16 @@
  </div>
  <section class="foot card">
   <div class="guard"><svg><use href="#lock"/></svg><div><strong id="status"></strong><p data-t="scope"></p></div></div>
-  <button class="primary" id="check"><span data-t="review"></span><svg><use href="#next"/></svg></button>
+  <button class="secondary" id="check"><span data-t="review"></span><svg><use href="#next"/></svg></button>
+  <div class="savebar">
+   <label for="filename" data-t="filename"></label>
+   <div class="filename"><input type="text" id="filename" value="splittun-profile" placeholder="splittun-profile" maxlength="100" spellcheck="false" autocomplete="off"><span>.json</span></div>
+   <button class="primary" id="saveProfile"><svg><use href="#save"/></svg><span data-t="save"></span></button>
+  </div>
+  <p id="saveNotice" role="status"></p>
  </section>
  <footer><span id="version">SplitTun</span><span data-t="privacy"></span></footer>
 </main>
-<dialog id="entry" aria-labelledby="entryTitle">
- <div class="line"><h2 id="entryTitle" data-t="add"></h2><button class="icon cancel"><svg><use href="#close"/></svg></button></div>
- <p id="picknote"></p>
- <form id="exeform">
-  <label><span data-t="full"></span><input type="text" id="path" placeholder="C:\Program Files\Example\Example.exe" autocomplete="off" required></label>
-  <div class="message" role="alert" id="invalid"></div>
-  <div class="actions"><button class="secondary" id="browse" type="button"><svg><use href="#open"/></svg><span data-t="browse"></span></button><button class="primary" data-t="include"></button></div>
- </form>
-</dialog>
 <dialog id="review" aria-labelledby="reviewTitle">
  <div class="line"><h2 id="reviewTitle" data-t="result"></h2><button class="icon cancel"><svg><use href="#close"/></svg></button></div>
  <p id="reviewNote"></p><div id="summary"></div>

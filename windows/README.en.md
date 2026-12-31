@@ -1,13 +1,13 @@
 # SplitTun for Windows 11 x64
 
-Version 0.13.0-win.preview.2 is an unsigned, portable Rust console application based on [SplitTun 392fc89](https://github.com/General-Beck/splittun/commit/392fc89c259db69c2b5fdaa74d196a1397030309). This is a Windows preview, not a feature-equivalent build of the Linux daemon. Test active sessions only inside an isolated, disposable Windows 11 VM with a snapshot and local console.
+Version 0.13.0-win.preview.3 is an unsigned, portable Rust console application based on [SplitTun 392fc89](https://github.com/General-Beck/splittun/commit/392fc89c259db69c2b5fdaa74d196a1397030309). This is a Windows preview, not a feature-equivalent build of the Linux daemon. Test active sessions only inside an isolated, disposable Windows 11 VM with a snapshot and local console.
 
 ## Local Web profile editor
 
 1. Extract the archive. Run `.\splittun-win.exe --lang en web` in a non-elevated terminal, or select 6 in the interactive menu. The browser opens automatically. If needed, paste the complete private URL from the console, including its fragment. Keep the console open.
 2. Select one active adapter. Refresh after changes. Offline adapters cannot be selected. The editor tracks the interface by GUID and does not substitute a different adapter.
-3. Search by name or path and select up to 16 EXEs. The list combines visible desktop windows and registered App Paths. Protected or packaged apps may be missing. Use Add EXE, then Browse or paste the absolute path to a local executable, not a shortcut.
-4. Optional IPv4 network entries are system-wide. Leave networks empty for an EXE-only guard. Select Review profile and download the validated JSON. Open JSON imports existing Windows profiles. Drafts are not saved automatically.
+3. Select up to 16 applications from the list, or paste an absolute local path such as `C:\Program Files\Example\Client.exe` into Full EXE path. Press Add or Enter. Quoted paths from Explorer and forward slashes are accepted. Browse opens the native file picker. Shortcuts and case-insensitive duplicates are rejected.
+4. Optional IPv4 network entries apply system-wide. Leave them empty for an EXE-only guard. Enter a profile name such as `Lab`, then click Save JSON to download `Lab.json`. A pending valid path is included even without pressing Enter. This only validates the format. Use Review profile for live checks on this computer. Open JSON reloads existing profiles. The name is a filename, not a new JSON property. No automatic saving.
 5. Press Enter in the console to stop Web. Use menu item 3 to preview the downloaded file. Starting a session remains a separate console operation with explicit confirmation.
 
 The editor binds only to 127.0.0.1 on a random port, with a new key per run. Reloading requires the original console link because the URL fragment is removed after opening. Do not share this link or profiles containing private paths. Static files are embedded in the executable; there is no external dependency, remote listener, browser-based activation or application launcher.

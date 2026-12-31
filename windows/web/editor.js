@@ -23,8 +23,10 @@ const strings={
  visible:["Открыто","Open"],choose:["Адаптер не выбран","No adapter selected"],none:["Нет доступных адаптеров. Подключите адаптер и обновите список.","No adapters available. Connect one and refresh."],
  empty:["Совпадений нет. Измените запрос или добавьте EXE.","No matches. Change the search or add an EXE."],noapps:["Нет выбранных приложений. Откройте вкладку «Все».","No selection. Open the All tab."],
  optional:["Необязательно","Optional"],missing:["Адаптер профиля недоступен. Выберите другой активный адаптер.","Profile adapter unavailable. Choose an active one."],
- note:["Выберите файл в системном окне Windows или вставьте путь. Файл не загружается в браузер.","Use the Windows file picker or paste a path. No file content is uploaded."],
- demoadd:["Введите пример пути. Системный выбор файла доступен в Windows-версии.","Enter an example path. Native file selection is available in the Windows app."],
+ filename:["Имя профиля","Profile name"],save:["Сохранить JSON","Save JSON"],
+ saved:["JSON передан браузеру для скачивания. Сеть не изменена: ","JSON download requested. Network unchanged: "],
+ added:["Добавлено: ","Added: "],badname:["Введите имя файла без пути и служебных символов Windows.","Use a filename without a path or Windows reserved characters."],
+ missingExe:["Добавьте приложение или укажите сеть IPv4.","Add an application or IPv4 network."],
  badexe:["Укажите полный путь к локальному .exe, например C:\\Apps\\Client.exe.","Enter an absolute local .exe path, e.g. C:\\Apps\\Client.exe."],
  waiting:["Ожидание окна Windows…","Waiting for Windows…"],limit:["Выберите не более 16 приложений.","Select up to 16 applications."],
  badjson:["Нужен профиль SplitTun для Windows (JSON до 64 КиБ, схема 1).","Expected a SplitTun Windows profile (JSON up to 64 KiB, schema 1)."],
@@ -38,7 +40,7 @@ const strings={
  count:["Приложений","Apps"],nets:["Сетей","Networks"],active:["активно","active"],unknown:["Проверьте параметры профиля.","Check profile settings."],
  listnote:["Выбрано","Selected"],of:["из","of"],pathConflict:["Это приложение уже выбрано.","This application is already selected."]
 };
-let en=false,ready=false,initialized=false,busy=false,only=false,adapter="",checked=null,version="0.13.0-win.preview.2";
+let en=false,ready=false,initialized=false,busy=false,only=false,adapter="",checked=null,version="0.13.0-win.preview.3";
 let adapters=[],apps=[],extra=new Map(),selected=new Map();
 const t=k=>strings[k][en?1:0];
 const text=(id,v)=>{$(id).textContent=v};
@@ -112,7 +114,9 @@ function statusLine(){
  text("net-count",n||t("optional"));text("limit",en?"Profile limit: 16 applications":"Лимит профиля: 16 приложений");
  text("selected",t("sel")+" ("+selected.size+")");
  $("clear").disabled=selected.size===0;
- $("check").disabled=busy||!ready||!current()||(!selected.size&&!n);
+ const pending=$("path").value.trim();
+ $("check").disabled=$("saveProfile").disabled=busy||!ready||!current()||(!selected.size&&!n&&!pending)||$("browse").disabled;
+ notice("");
  text("checkLabel",busy?t("wait"):t("review"));
  document.querySelector('[data-t="scope"]').textContent=t(n&&!selected.size?"bind":"scope");
 }
@@ -144,7 +148,7 @@ function render(){
  $("search").placeholder=t("search");$("search").setAttribute("aria-label",t("search"));
  text("subtitle",t(demo?"sample":"subtitle"));text("version","SplitTun  "+version);
  text("connection",t(demo?"test":ready?"local":"offline"));$("connection").className="badge"+(demo?" demo":ready?"":" off");
- text("clear",t("clear"));text("picknote",t(demo?"demoadd":"note"));$("browse").hidden=demo;
+ text("clear",t("clear"));text("picknote","");$("browse").hidden=demo;
  renderAdapters();renderApps();
 }
 async function refresh(){
@@ -163,7 +167,8 @@ async function refresh(){
  }catch(e){ready=false;error(message(e))}
  finally{$("reload").disabled=false;render()}
 }
-function exeOK(s){return typeof s==="string" && /^([a-z]):\\[^<>:"/|?*\x00-\x1f]+\.exe$/i.test(s)&&s.slice(3).split("\\").every(p=>p&&!/[. ]$/.test(p))&&new TextEncoder().encode(s).length<=1024}
+function reserved(s){return /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])$/i.test(s.split(".")[0].trimEnd())}
+function exeOK(s){return typeof s==="string" && /^[a-z]:\\[^<>:"/|?*\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]+\.exe$/i.test(s)&&s.slice(3).split("\\").every(p=>p&&!/[. ]$/.test(p)&&!reserved(p))&&new TextEncoder().encode(s).length<=1024}
 function ip(s){if(!/^(\d{1,3}\.){3}\d{1,3}$/.test(s))return -1;const parts=s.split(".");return parts.some(n=>+n>255||String(+n)!==n)?-1:parts.reduce((a,x)=>a*256+Number(x),0)}
 function validate(p){
  if(!p||p.schema!==1||typeof p.adapter!=="string"||!/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(p.adapter)||!Array.isArray(p.apps)||!Array.isArray(p.networks)||Object.keys(p).some(k=>!["schema","adapter","networks","gateway","apps"].includes(k))||(!p.apps.length&&!p.networks.length))throw Error(t("badjson"));
@@ -183,6 +188,7 @@ function plan(){
  const networks=networkList();return {schema:1,adapter,apps:[...selected.values()],networks,gateway:networks.length?$("gateway").value.trim():null};
 }
 async function review(){
+ if(!flushPath())return;
  error("");busy=true;statusLine();const p=plan(),a=current();
  try{
   validate(p);const result=demo?p:await api("preview",p);
@@ -196,21 +202,56 @@ async function review(){
  }catch(e){error(message(e))}finally{busy=false;statusLine()}
 }
 function include(value){
- const p=value.trim().replace(/^"(.*)"$/,"$1");if(!exeOK(p))throw Error(t("badexe"));
+ const p=value.trim().replace(/^"(.*)"$/,"$1").replaceAll("/","\\");if(!exeOK(p))throw Error(t("badexe"));
  const k=p.toLowerCase();if(selected.has(k))throw Error(t("pathConflict"));if(selected.size>=16)throw Error(t("limit"));
- extra.set(k,p);selected.set(k,p);only=true;$("search").value="";$("entry").close();error("");renderApps();$("apps").scrollTop=$("apps").scrollHeight;
+ extra.set(k,p);selected.set(k,p);only=true;$("search").value="";$("path").value="";
+ $("path").removeAttribute("aria-invalid");text("invalid","");text("picknote",t("added")+p);
+ error("");renderApps();$("apps").scrollTop=$("apps").scrollHeight;
+}
+function flushPath(required=false){
+ if(!required&&!$("path").value.trim())return true;
+ try{include($("path").value);return true}
+ catch(e){text("invalid",message(e));text("picknote","");$("path").setAttribute("aria-invalid","true");$("path").focus();return false}
+}
+function notice(msg,warn=false){text("saveNotice",msg);$("saveNotice").classList.toggle("warning",warn)}
+function filename(){
+ const name=$("filename").value.trim().replace(/(?:\.json)+$/i,"").trim();
+ if(!name||name.length>100||/[<>:"/\\|?*\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(name)||name.endsWith(".")||reserved(name)){
+  $("filename").setAttribute("aria-invalid","true");throw Error(t("badname"));
+ }
+ $("filename").value=name;$("filename").removeAttribute("aria-invalid");return name+".json";
+}
+function saveJSON(fromReview=false){
+ if(!fromReview&&!flushPath())return;
+ try{
+  if(!ready||!current())throw Error(t("choose"));
+  const profile=fromReview?checked:plan();
+  if(!profile||!profile.apps.length&&!profile.networks.length)throw Error(t("missingExe"));
+  validate(profile);
+  const name=filename(),data=new Blob([JSON.stringify(profile,null,2)+"\n"],{type:"application/json;charset=utf-8"});
+  if(data.size>65536)throw Error(t("badjson"));
+  const a=node("a");a.href=URL.createObjectURL(data);a.download=name;
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+  error("");notice(t("saved")+name);
+ }catch(e){notice(message(e),true)}
+ if(fromReview)$("review").close();
+ if($("filename").hasAttribute("aria-invalid"))$("filename").focus();
+ $("saveNotice").scrollIntoView({block:"nearest"});
 }
 $("check").querySelector("span").id="checkLabel";
 $("ru").onclick=()=>{en=false;render()};$("en").onclick=()=>{en=true;render()};
 $("reload").onclick=refresh;$("search").oninput=()=>{$("apps").scrollTop=0;renderApps()};
 for(const v of ["all","selected"])$(v).onclick=()=>{only=v==="selected";$("apps").scrollTop=0;renderApps()};
 $("clear").onclick=()=>{selected.clear();only=false;renderApps();error("")};
-$("nets").oninput=statusLine;$("add").onclick=()=>{text("invalid","");$("path").value="";$("entry").showModal();$("path").focus()};
-$("exeform").onsubmit=e=>{e.preventDefault();try{include($("path").value)}catch(err){text("invalid",message(err))}};
+$("nets").oninput=$("gateway").oninput=statusLine;
+$("path").oninput=()=>{text("invalid","");text("picknote","");$("path").removeAttribute("aria-invalid");statusLine()};
+$("filename").oninput=()=>{$("filename").removeAttribute("aria-invalid");notice("")};
+$("filename").onblur=()=>{$("filename").value=$("filename").value.trim().replace(/(?:\.json)+$/i,"")};
+$("exeform").onsubmit=e=>{e.preventDefault();if(flushPath(true))$("path").focus()};
 $("browse").onclick=async()=>{
- const b=$("browse");b.disabled=true;text("invalid","");text("picknote",t("waiting"));
- try{const r=await api("choose");if(r.path&&$("entry").open){$("path").value=r.path;include(r.path)}}
- catch(e){text("invalid",message(e)||t("pickfail"))}finally{b.disabled=false;text("picknote",t("note"))}
+ const b=$("browse");b.disabled=true;text("invalid","");text("picknote",t("waiting"));statusLine();
+ try{const r=await api("choose");text("picknote","");if(r.path){$("path").value=r.path;flushPath(true)}}
+ catch(e){text("picknote","");text("invalid",message(e)||t("pickfail"))}finally{b.disabled=false;statusLine()}
 };
 document.querySelectorAll(".cancel").forEach(b=>b.onclick=()=>b.closest("dialog").close());
 $("import").onclick=()=>$("file").click();
@@ -219,6 +260,8 @@ $("file").onchange=async e=>{
  try{
   if(f.size>65536)throw Error(t("badjson"));
   const p=JSON.parse(await f.text());validate(p);
+  $("path").value="";$("path").removeAttribute("aria-invalid");text("invalid","");
+  $("filename").value=f.name.replace(/\.json$/i,"");$("filename").removeAttribute("aria-invalid");
   adapter=p.adapter.toLowerCase();selected=new Map(p.apps.map(p=>[p.toLowerCase(),p]));extra=new Map(selected);
   $("nets").value=p.networks.join("\n");$("gateway").value=p.gateway||"";$("network").open=!!p.networks.length;
   only=!!selected.size;$("search").value="";if(!current()){adapter="";error(t("missing"))}else error("");
@@ -226,9 +269,7 @@ $("file").onchange=async e=>{
  }catch(e){error(e instanceof SyntaxError?t("badjson"):message(e))}
 };
 $("check").onclick=review;
-$("download").onclick=()=>{
- if(!checked)return;
- const a=node("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(checked,null,2)+"\n"],{type:"application/json"}));
- a.download=demo?"splittun-example.json":"splittun-profile.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);$("review").close();
-};
+$("saveProfile").onclick=()=>saveJSON();
+$("download").onclick=()=>saveJSON(true);
+if(demo)$("filename").value="splittun-example";
 refresh();

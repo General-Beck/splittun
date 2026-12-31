@@ -45,6 +45,24 @@ pub fn read_plan(file: &Path) -> Result<Plan> {
 }
 
 pub(crate) fn local_exe(s: &str) -> bool {
+    fn reserved(part: &str) -> bool {
+        let id = part
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .trim_end()
+            .to_ascii_uppercase();
+        matches!(id.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || id
+                .strip_prefix("COM")
+                .or_else(|| id.strip_prefix("LPT"))
+                .is_some_and(|n| {
+                    matches!(
+                        n,
+                        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                    )
+                })
+    }
     let b = s.as_bytes();
     b.len() > 7
         && b.len() <= 1024
@@ -57,7 +75,7 @@ pub(crate) fn local_exe(s: &str) -> bool {
             .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
         && s[3..]
             .split('\\')
-            .all(|p| !p.is_empty() && !p.ends_with([' ', '.']))
+            .all(|p| !p.is_empty() && !p.ends_with([' ', '.']) && !reserved(p))
 }
 
 impl Plan {
@@ -236,11 +254,28 @@ mod tests {
             r"C:\a.*",
             r"cmd.exe",
             r"C:\a.dll",
+            r"C:\NUL.exe",
+            r"C:\com9\a.exe",
+            r"D:\bin\PRN .exe",
         ] {
             let mut p = sample();
             p.apps = vec![s.into()];
             assert!(p.validate().is_err(), "{s}");
         }
+    }
+    #[test]
+    fn direct_paths_json_roundtrip() {
+        let mut p = sample();
+        p.apps = vec![
+            r"D:\Мои программы\Рабочий клиент.EXE".into(),
+            r"C:\Program Files\Example\Other.exe".into(),
+        ];
+        p.validate().unwrap();
+        let bytes = serde_json::to_vec_pretty(&p).unwrap();
+        let mut imported: Plan = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(p, imported);
+        imported.apps.push(p.apps[0].to_lowercase());
+        assert!(imported.validate().is_err());
     }
     #[test]
     fn guard_without_routes() {

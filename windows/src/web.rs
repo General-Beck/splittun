@@ -221,9 +221,22 @@ mod tests {
             assert!(ids.insert(id), "duplicate id {id}");
         }
         assert!(html.contains("type=\"search\" id=\"search\""));
-        for id in ["adapters", "search", "apps", "check", "download", "browse"] {
+        for id in [
+            "adapters",
+            "search",
+            "apps",
+            "check",
+            "download",
+            "browse",
+            "path",
+            "filename",
+            "saveProfile",
+            "exeform",
+        ] {
             assert!(ids.contains(id), "missing {id}");
         }
+        let main = html.split("</main>").next().unwrap();
+        assert!(main.contains("id=\"path\"") && main.contains("id=\"saveProfile\""));
     }
     async fn call(path: &str, h: &str, o: &str, k: &str, b: &str) -> Response {
         let req = Request::builder()
