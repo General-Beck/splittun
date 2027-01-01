@@ -93,3 +93,83 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
+
+  windows-test:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Format, lint, unit tests and offline commands on Windows x64
+        shell: pwsh
+        working-directory: windows
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          if ($LASTEXITCODE) { throw 'toolchain' }
+          rustup default stable
+          ./build.ps1
+          $binary = './target/x86_64-pc-windows-msvc/release/splittun-win.exe'
+          foreach ($command in @(@('--version'), @('check','example.json'), @('check','https-example.json'), @('list','--json'))) {
+            & $binary @command
+            if ($LASTEXITCODE) { throw "failed: $command" }
+          }
+
+  windows-installer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc-posix
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Cross-build the per-user NSIS installer
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix mingw-w64-common nsis zip file
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add x86_64-pc-windows-gnu
+          (cd windows && cargo build --release --locked --target x86_64-pc-windows-gnu)
+          bash windows/build-setup.sh
+          version=$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
+          mkdir dist
+          cp target/SplitTun-Setup-Windows11-x64.exe "dist/SplitTun-$version-windows-x64-setup.exe"
+          (cd dist && sha256sum *.exe > SHA256SUMS-windows)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  macos-package:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build the arm64 application and package without installing
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          rustup toolchain install stable --profile default
+          rustup default stable
+          bash macos/build.sh
+          pkgutil --expand-full macos/out/SplitTun-AppleSilicon.pkg "$RUNNER_TEMP/expanded"
+          cmp macos/out/SplitTun.app/Contents/MacOS/SplitTun "$(find "$RUNNER_TEMP/expanded" -path '*/Contents/MacOS/SplitTun' -print -quit)"
+          version=$(python3 -c 'import re; print(re.search(r'"'"'^version = "([^"]+)"'"'"', open("Cargo.toml").read(), re.M).group(1))')
+          mkdir dist
+          cp macos/out/SplitTun-AppleSilicon.pkg "dist/SplitTun-$version-macos-arm64.pkg"
+          (cd dist && shasum -a 256 *.pkg > SHA256SUMS-macos)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-arm64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

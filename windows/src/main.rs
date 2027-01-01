@@ -14,6 +14,8 @@ mod native;
 mod policy;
 #[cfg(windows)]
 mod routing;
+#[cfg(windows)]
+mod tray;
 mod web;
 #[cfg(feature = "wfp-lab")]
 mod wfp_lab;
@@ -147,6 +149,10 @@ fn help() {
             ),
         ),
         (
+            "tray",
+            tr!("Значок в области уведомлений", "Notification area icon"),
+        ),
+        (
             "list [--json]",
             tr!("Адаптеры и GUID", "Adapters and GUIDs"),
         ),
@@ -241,6 +247,8 @@ fn run(args: &[String]) -> Result<()> {
         [s] if s == "web" => web::serve()?,
         #[cfg(windows)]
         [s] if s == "tui" => console::menu()?,
+        #[cfg(windows)]
+        [s] if s == "tray" => tray::run()?,
         #[cfg(windows)]
         [s] if s == "list" => console::list()?,
         #[cfg(windows)]

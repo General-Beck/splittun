@@ -27,7 +27,7 @@ bash ports/vm.sh "$a" "$pkg"
 
 Set VM=1 to run both editions in disposable guests with ports/all.sh. They also require qemu-system-aarch64, qemu-system-riscv64, OpenSBI, kmod, cpio, gzip and zstd. Set OPENSBI to the path of generic/fw_dynamic.bin if needed. Never run guest.sh, drift.sh, tests/deb-guest.sh or tests/kernel-vm.sh on a host. Tests run in TCG without an external network adapter, host disk or shared directory. The guest uses a minimal initramfs, not a desktop session. The dpkg guest test bypasses dependency resolution only there. APT simulation with an isolated list and status database separately checks required packages.
 
-For native VM tests, pass a matching Ubuntu kernel image package and use installed matching modules. Supply a verified previous DEB of the same edition and architecture. For rc1 check both 0.12.0-1 and 0.13.0~dev-2. Repeat for both editions. Use the binary extracted from the actual candidate, not a local rebuild.
+For native VM tests, pass a matching Ubuntu kernel image package and use installed matching modules. Supply a verified previous DEB of the same edition and architecture. For a release candidate check upgrade and rollback from the latest stable and the previous candidate. Repeat for both editions. Use the binary extracted from the actual candidate, not a local rebuild.
 
 ```bash
 old=/path/to/splittun_0.12.0-1_amd64.deb

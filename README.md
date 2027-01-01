@@ -179,7 +179,7 @@ The daemon keeps 100 committed exit changes across all groups in memory. The fir
 
 **Stable:** [SplitTun 0.12.0](https://github.com/General-Beck/splittun/releases/tag/v0.12.0). The quick start below uses this version. See the [stable release notes](docs/releases/0.12.0.md#english) or [build from source](PORTS.md).
 
-**Prerelease:** [SplitTun 0.13.0-rc1](https://github.com/General-Beck/splittun/releases/tag/v0.13.0-rc1). For group monitoring and failback timers, follow the [rc1 installation and rollback notes](docs/releases/0.13.0-rc1.md#english) instead.
+**Prerelease:** [SplitTun 0.14.0-rc1](https://github.com/General-Beck/splittun/releases/tag/v0.14.0-rc1) adds custom executables and systemd services in Web and TUI; see the [release notes](docs/releases/0.14.0-rc1.md#english). It also ships [experimental Windows and macOS clients](docs/desktop.md).
 
 | Install one package | Interfaces | Use case |
 |---|---|---|

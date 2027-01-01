@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
+export CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}
 mkdir -p target/legal/licenses
 for c in "$CARGO_HOME"/registry/src/*/*; do
     folder="target/legal/licenses/$(basename "$c")"

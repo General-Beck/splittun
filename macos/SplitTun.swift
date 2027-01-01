@@ -56,15 +56,37 @@ func applicationPaths() -> [String] {
     }
     return paths.sorted {URL(fileURLWithPath:$0).lastPathComponent.localizedStandardCompare(URL(fileURLWithPath:$1).lastPathComponent) == .orderedAscending}
 }
+// Shared with the menu bar, so a session outlives the closed window.
+final class AppModel:ObservableObject{
+    @Published var profile = Profile()
+    @Published var en = false
+    @Published var live = false
+    func stop(){st_stop();live=false}
+}
+struct TrayMenu:View{
+    @ObservedObject var model:AppModel
+    @Environment(\.openWindow) private var openWindow
+    func t(_ ru:String,_ eng:String)->String {model.en ? eng : ru}
+    var body:some View{
+        Text(model.live ? "127.0.0.1:\(String(model.profile.port)) → \(model.profile.adapter)" : t("Сеанс остановлен","Session stopped"))
+        Divider()
+        Button(t("Открыть SplitTun","Open SplitTun")){openWindow(id:"main");NSApp.activate(ignoringOtherApps:true)}
+        Button(t("Остановить сеанс","Stop session")){model.stop()}.disabled(!model.live)
+        Button(model.en ? "Переключить на русский" : "Switch to English"){model.en.toggle()}
+        Divider()
+        Button(t("Выйти","Quit")){NSApp.terminate(nil)}
+    }
+}
 struct MainView: View {
-    @State private var profile = Profile()
+    @ObservedObject var model: AppModel
+    var profile:Profile {get{model.profile} nonmutating set{model.profile=newValue}}
+    var en:Bool {get{model.en} nonmutating set{model.en=newValue}}
+    var live:Bool {get{model.live} nonmutating set{model.live=newValue}}
     @State private var available = interfaces()
     @State private var catalog = applicationPaths()
     @State private var path = ""
     @State private var search = ""
     @State private var service = false
-    @State private var en = false
-    @State private var live = false
     @State private var confirm = false
     @State private var message = ""
     func t(_ ru:String,_ eng:String)->String {en ? eng : ru}
@@ -137,7 +159,7 @@ struct MainView: View {
             HStack {
                 Image(systemName:"arrow.triangle.branch").font(.title).foregroundStyle(.blue)
                 Text("SplitTun").font(.title.bold())
-                Text("macOS · Preview 2").foregroundStyle(.secondary)
+                Text("macOS · 0.14.0-rc1").foregroundStyle(.secondary)
                 Spacer()
                 Button(en ? "RU" : "EN"){en.toggle()}
                 Button(t("Открыть JSON","Open JSON"),action:load).disabled(live)
@@ -147,7 +169,7 @@ struct MainView: View {
             Divider()
             VStack(alignment:.leading,spacing:12){
                 HStack{
-                    Picker(t("Интерфейс","Interface"),selection:$profile.adapter) {
+                    Picker(t("Интерфейс","Interface"),selection:$model.profile.adapter) {
                         Text(t("Выберите адаптер","Choose an adapter")).tag("")
                         ForEach(available,id:\.self){ Text($0).tag($0) }
                         if !profile.adapter.isEmpty && !available.contains(profile.adapter){
@@ -156,7 +178,7 @@ struct MainView: View {
                     }
                     Button { available=interfaces();catalog=applicationPaths() } label:{ Image(systemName:"arrow.clockwise") }
                     Text(t("Порт","Port"))
-                    TextField("",value:$profile.port,format:.number.grouping(.never)).frame(width:76)
+                    TextField("",value:$model.profile.port,format:.number.grouping(.never)).frame(width:76)
                 }
                 Picker("",selection:$service){
                     Text(t("Приложения","Applications")).tag(false)
@@ -204,7 +226,7 @@ struct MainView: View {
                 Text(endpoint).font(.system(.body,design:.monospaced)).textSelection(.enabled)
                 Button(t("Копировать","Copy")){NSPasteboard.general.clearContents();NSPasteboard.general.setString(endpoint,forType:.string)}
                 Spacer()
-                if live{Button(t("Остановить","Stop")){st_stop();live=false}}
+                if live{Button(t("Остановить","Stop")){model.stop()}}
                 else{Button(t("Запустить","Start")){confirm=true}.buttonStyle(.borderedProminent).disabled(!profile.valid || !available.contains(profile.adapter))}
             }
             Text(message).foregroundStyle(.secondary).lineLimit(2)
@@ -213,15 +235,15 @@ struct MainView: View {
             Button(t("Отмена","Cancel"),role:.cancel){}
             Button(t("Запустить","Start"),action:start)
         } message:{Text(endpoint+" → "+profile.adapter+"\n"+t("Только программы с явно настроенным HTTPS-прокси. Не является блокировкой утечек.","Only clients explicitly using this HTTPS proxy. Not a kill switch."))}
-        .onDisappear{st_stop();live=false}
     }
 }
 class Delegate:NSObject,NSApplicationDelegate{
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool{true}
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool{false}
     func applicationWillTerminate(_ notification:Notification){st_stop()}
 }
 @main struct SplitTunApp:App{
     @NSApplicationDelegateAdaptor(Delegate.self) var delegate
+    @StateObject private var model=AppModel()
     init(){
         if CommandLine.arguments.contains("--self-check"){
             let p=Profile(adapter:"utun2",apps:["/Applications/Client.app/Contents/MacOS/Client"],services:["/opt/Служба"])
@@ -230,5 +252,8 @@ class Delegate:NSObject,NSApplicationDelegate{
             print("SplitTun macOS profile and signing identifier self-check OK");exit(0)
         }
     }
-    var body:some Scene{Window("SplitTun", id:"main"){MainView()}.defaultSize(width:830,height:640)}
+    var body:some Scene{
+        Window("SplitTun", id:"main"){MainView(model:model)}.defaultSize(width:830,height:640)
+        MenuBarExtra("SplitTun",systemImage:model.live ? "arrow.triangle.branch.circle.fill" : "arrow.triangle.branch"){TrayMenu(model:model)}
+    }
 }

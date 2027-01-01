@@ -179,7 +179,7 @@ splittun events --group Work --before 42
 
 **Стабильный выпуск:** [SplitTun 0.12.0](https://github.com/General-Beck/splittun/releases/tag/v0.12.0). Таблица и пример установки ниже относятся к этой версии. См. [заметки к стабильному выпуску](docs/releases/0.12.0.md#русский) или [инструкцию по сборке](PORTS.ru.md).
 
-**Предварительный выпуск:** [SplitTun 0.13.0-rc1](https://github.com/General-Beck/splittun/releases/tag/v0.13.0-rc1). Для мониторинга групп и таймеров возврата используйте [инструкцию по установке и откату rc1](docs/releases/0.13.0-rc1.md#русский).
+**Предварительный выпуск:** [SplitTun 0.14.0-rc1](https://github.com/General-Beck/splittun/releases/tag/v0.14.0-rc1): свои программы и службы systemd в Web и TUI, см. [заметки о выпуске](docs/releases/0.14.0-rc1.md#русский). В него также входят [экспериментальные клиенты для Windows и macOS](docs/desktop.ru.md).
 
 | Пакет | Интерфейсы | Для чего |
 |---|---|---|

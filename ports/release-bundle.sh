@@ -31,9 +31,15 @@ for arch in amd64 arm64 riscv64; do
         [[ $deb_bin == "$tar_bin" ]] || { echo "DEB/TAR mismatch: $p $arch" >&2; exit 1; }
     done
 done
+for pair in "windows:SplitTun-$cargo-windows-x64-setup.exe" "macos:SplitTun-$cargo-macos-arm64.pkg"; do
+    os=${pair%%:*} f=${pair#*:}
+    [[ -f $inbox/$os/$f && ! -L $inbox/$os/$f ]]
+    cp "$inbox/$os/$f" "$out/"
+    (cd "$out" && sha256sum "$f") | diff -u "$inbox/$os/SHA256SUMS-$os" -
+done
 (
     cd "$out"
-    sha256sum *.deb *.tar.gz >SHA256SUMS
-    [[ $(wc -l <SHA256SUMS) == 12 ]]
+    sha256sum *.deb *.tar.gz *.exe *.pkg >SHA256SUMS
+    [[ $(wc -l <SHA256SUMS) == 14 ]]
     sha256sum -c SHA256SUMS
 )

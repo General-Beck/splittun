@@ -1,8 +1,8 @@
 # SplitTun for Windows 11 x64
 
-Preview 5 adds option 8 or `splittun-win.exe diagnose Lab.json 192.0.2.10`. It checks the profile and WFP app IDs and compares the default and adapter-constrained Windows route lookups, including source address, prefix and next hop. The example uses a documentation address. No DNS lookup, packet transmission, filter, driver or route changes. This does not establish reachability or provide transparent redirection.
+0.14.0-rc1 adds option 8 or `splittun-win.exe diagnose Lab.json 192.0.2.10`. It checks the profile and WFP app IDs and compares the default and adapter-constrained Windows route lookups, including source address, prefix and next hop. The example uses a documentation address. No DNS lookup, packet transmission, filter, driver or route changes. This does not establish reachability or provide transparent redirection.
 
-Version 0.14.0-win.preview.5 is an unsigned, portable Rust console application based on [SplitTun 392fc89](https://github.com/General-Beck/splittun/commit/392fc89c259db69c2b5fdaa74d196a1397030309). This is a Windows preview, not a feature-equivalent build of the Linux daemon. Test active sessions only inside an isolated, disposable Windows 11 VM with a snapshot and local console.
+Version 0.14.0-rc1 is an unsigned, portable Rust console application based on [SplitTun 392fc89](https://github.com/General-Beck/splittun/commit/392fc89c259db69c2b5fdaa74d196a1397030309). This is a Windows preview, not a feature-equivalent build of the Linux daemon. Test active sessions only inside an isolated, disposable Windows 11 VM with a snapshot and local console.
 
 ## Installation and HTTPS routing
 

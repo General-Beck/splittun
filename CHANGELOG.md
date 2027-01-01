@@ -2,6 +2,12 @@
 
 [Русский](CHANGELOG.ru.md)
 
+## 0.14.0-rc1 (2027-01-01, prerelease)
+
+- [Release candidate notes](docs/releases/0.14.0-rc1.md#english). Linux: add custom executables and systemd services from Web and TUI; new `splittun run-path`.
+- Experimental Windows 11 x64 installer and macOS Apple Silicon package with an opt-in, per-application HTTPS proxy and a tray (menu bar) icon. No transparent routing. See [scope](docs/desktop.md).
+- Source only: WFP callout driver lab and Network Extension prototype.
+
 ## 0.13.0-rc1 (2026-12-30, prerelease)
 
 - [Release candidate notes](docs/releases/0.13.0-rc1.md#english): opt-in passive group monitoring, UTC observations, pause/resume and separate in-memory health history. No automatic switching on remote timeouts.

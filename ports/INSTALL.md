@@ -1,4 +1,4 @@
-# SplitTun 0.13.0~rc1-1 installation
+# SplitTun 0.14.0~rc1-1 installation
 
 [Русский](INSTALL.ru.md) · [Project](https://github.com/General-Beck/splittun)
 
@@ -6,7 +6,7 @@
 
 Use Ubuntu 26.04 on amd64 or arm64, or Ubuntu 24.04 on riscv64. Check `dpkg --print-architecture` and `cat /etc/os-release`. Pick the CLI package for a minimal machine. It includes TUI and Web but has no desktop recommendations, tray, launcher or icon helper. It still needs systemd, cgroup v2, iproute2, nftables and standard system utilities. The desktop variant includes all interfaces. They conflict because they install the same executable, socket and service.
 
-**Release candidate.** The binary reports `0.13.0-rc1`. Check the package revision with `dpkg-deb -f "$deb" Version`. Monitoring and failback timers are off on a fresh installation. Use **App groups → Failback timers** in Web or **m → F3** in the TUI. Either explicit startup flag locks both timers. Older versions may discard stored timers when writing state. See [routing and monitoring](docs/vpn.md#primary-route-stabilization).
+**Release candidate.** The binary reports `0.14.0-rc1`. Check the package revision with `dpkg-deb -f "$deb" Version`. Monitoring and failback timers are off on a fresh installation. Use **App groups → Failback timers** in Web or **m → F3** in the TUI. Either explicit startup flag locks both timers. Older versions may discard stored timers when writing state. See [routing and monitoring](docs/vpn.md#primary-route-stabilization).
 
 **Compatibility.** Back up the state and retain the previous DEB. Remove unsupported daemon arguments before rolling back. Version 0.12.0 drops the monitoring preferences on its next write. Restore a matching state backup together with the package on rollback. Never overwrite live state while the daemon is running.
 
@@ -14,7 +14,7 @@ Use Ubuntu 26.04 on amd64 or arm64, or Ubuntu 24.04 on riscv64. Check `dpkg --pr
 
 ```bash
 package=splittun-cli   # or splittun
-deb="./${package}_0.13.0~rc1-1_$(dpkg --print-architecture).deb"
+deb="./${package}_0.14.0~rc1-1_$(dpkg --print-architecture).deb"
 grep -F "  ${deb#./}" SHA256SUMS | sha256sum -c -
 dpkg-deb -I "$deb"
 apt -s install "$deb"
