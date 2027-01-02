@@ -39,6 +39,8 @@ for pair in "windows:SplitTun-$cargo-windows-x64-setup.exe" "macos:SplitTun-$car
 done
 (
     cd "$out"
+    # GitHub renames "~" in asset names; checksum the names users download.
+    for f in *~*; do [[ ! -e $f ]] || mv -n -- "$f" "${f//\~/.}"; done
     sha256sum *.deb *.tar.gz *.exe *.pkg >SHA256SUMS
     [[ $(wc -l <SHA256SUMS) == 14 ]]
     sha256sum -c SHA256SUMS

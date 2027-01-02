@@ -14,7 +14,7 @@ Use Ubuntu 26.04 on amd64 or arm64, or Ubuntu 24.04 on riscv64. Check `dpkg --pr
 
 ```bash
 package=splittun-cli   # or splittun
-deb="./${package}_0.14.0~rc1-1_$(dpkg --print-architecture).deb"
+deb="./${package}_0.14.0.rc1-1_$(dpkg --print-architecture).deb"
 grep -F "  ${deb#./}" SHA256SUMS | sha256sum -c -
 dpkg-deb -I "$deb"
 apt -s install "$deb"

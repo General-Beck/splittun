@@ -18,7 +18,7 @@
 dpkg --print-architecture
 cat /etc/os-release
 package=splittun-cli  # либо splittun для рабочего стола
-pkg="./${package}_0.14.0~rc1-1_$(dpkg --print-architecture).deb"
+pkg="./${package}_0.14.0.rc1-1_$(dpkg --print-architecture).deb"
 grep -F "  ${pkg#./}" SHA256SUMS | sha256sum -c -
 dpkg-deb -I "$pkg"
 apt -s install "$pkg"
